@@ -37,7 +37,7 @@ pub fn enc(s: &str) -> String {
 pub fn request(method: &str, host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, String), String> {
     unsafe {
         let ses = H(WinHttpOpen(
-            w!("Seritbar/0.2"),
+            w!("Tepe/0.2"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -46,7 +46,7 @@ pub fn request(method: &str, host: &str, path: &str, headers: &str, body: &[u8])
         if ses.0.is_null() {
             return Err("WinHTTP açılamadı".into());
         }
-        let _ = WinHttpSetTimeouts(ses.0, 8000, 8000, 15000, 60000);
+        let _ = WinHttpSetTimeouts(ses.0, 8000, 8000, 15000, 12000);
         let host_w = wide(host);
         let con = H(WinHttpConnect(ses.0, PCWSTR(host_w.as_ptr()), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if con.0.is_null() {

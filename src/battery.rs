@@ -29,6 +29,13 @@ const POLL: Duration = Duration::from_secs(60);
 pub fn spawn() -> Sender<()> {
     let (tx, rx) = channel::<()>();
     std::thread::spawn(move || loop {
+        // games: leave the USB devices alone until they are done
+        while crate::state::paused() {
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Err(RecvTimeoutError::Disconnected) => return,
+                _ => {}
+            }
+        }
         let list: Vec<Battery> = [razer_deathadder_v3_pro(), steelseries_apex_pro_mini(), hyperx_cloud_iii()]
             .into_iter()
             .flatten()

@@ -131,12 +131,12 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
     close();
     let s = |v: i32| v * dpi as i32 / 96;
     let (bg, hint, style) = match purpose {
-        Purpose::Gemini => (0x1C1C1F, "Gemini'ye sor…  (Enter gönderir, Esc kapatır)", WINDOW_STYLE(0)),
+        Purpose::Gemini => (0x1C1C1F, "Nova'ya yaz…  (Enter gönderir, Esc kapatır)", WINDOW_STYLE(0)),
         Purpose::ApiKey => (0x2B2B2B, "API anahtarını yapıştır ve Enter'a bas", WINDOW_STYLE(ES_PASSWORD as u32)),
     };
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        let class = w!("SeritbarInput");
+        let class = w!("TepeInput");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: inst.into(),
@@ -149,7 +149,7 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
         let Ok(win) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
-            w!("Seritbar"),
+            w!("Tepe"),
             WS_POPUP,
             r.left,
             r.top,

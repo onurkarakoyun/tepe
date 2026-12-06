@@ -1,8 +1,8 @@
 //! Claude Code status, fed by Claude Code hooks.
 //!
-//! Each hook runs `seritbar.exe hook` asynchronously: that short-lived
+//! Each hook runs `tepe.exe hook` asynchronously: that short-lived
 //! process reads the event JSON from stdin, keeps only the few fields the
-//! island needs, and hands them to the running Seritbar via WM_COPYDATA.
+//! island needs, and hands them to the running Tepe via WM_COPYDATA.
 //! Nothing is ever written back to Claude Code, so it is never blocked or
 //! influenced.
 
@@ -37,6 +37,22 @@ pub struct Session {
     /// when `state` last changed
     pub since: Instant,
     pub updated: Instant,
+    /// the request being worked on, and when it was sent
+    pub prompt: String,
+    pub prompt_at: Instant,
+    /// 0 reading, 1 editing, 2 testing, 3 done
+    pub phase: u8,
+    /// last few actions, newest last
+    pub recent: Vec<String>,
+}
+
+fn phase_of(tool: &str) -> Option<u8> {
+    match tool {
+        "Read" | "Grep" | "Glob" | "WebFetch" | "WebSearch" | "Agent" | "Task" => Some(0),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => Some(1),
+        "Bash" | "PowerShell" => Some(2),
+        _ => None,
+    }
 }
 
 static SESSIONS: Mutex<Vec<Session>> = Mutex::new(Vec::new());
@@ -77,12 +93,12 @@ fn tool_target(tool: &str, input: &Value) -> String {
     short(&t, 60)
 }
 
-/// Entry point for `seritbar.exe hook`.
+/// Entry point for `tepe.exe hook`.
 pub fn run_hook() {
     let mut raw = String::new();
     let _ = std::io::stdin().take(16 << 20).read_to_string(&mut raw);
     let log = |what: &str| {
-        if let Some(p) = std::env::var_os("SERITBAR_HOOK_LOG") {
+        if let Some(p) = std::env::var_os("TEPE_HOOK_LOG") {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
                 let _ = writeln!(f, "{what}");
@@ -116,7 +132,7 @@ pub fn run_hook() {
     .to_string();
     log(&format!("in={} out={msg}", raw.len()));
     unsafe {
-        let Ok(h) = FindWindowW(w!("SeritbarWindow"), PCWSTR::null()) else {
+        let Ok(h) = FindWindowW(w!("TepeWindow"), PCWSTR::null()) else {
             log("no window");
             return;
         };
@@ -182,6 +198,10 @@ pub fn apply(json: &str) -> Alert {
                 detail: "Hazır".into(),
                 since: now,
                 updated: now,
+                prompt: String::new(),
+                prompt_at: now,
+                phase: 0,
+                recent: Vec::new(),
             });
             list.len() - 1
         }
@@ -198,10 +218,23 @@ pub fn apply(json: &str) -> Alert {
         "UserPromptSubmit" => {
             se.state = CState::Working;
             se.detail = "Düşünüyor…".into();
+            se.prompt = s(&v, "m").to_string();
+            se.prompt_at = now;
+            se.phase = 0;
+            se.recent.clear();
         }
         "PreToolUse" => {
             se.state = CState::Working;
             se.detail = tool_label();
+            if let Some(p) = phase_of(s(&v, "t")) {
+                se.phase = se.phase.max(p);
+            }
+            if se.recent.last() != Some(&se.detail) {
+                se.recent.push(se.detail.clone());
+                if se.recent.len() > 4 {
+                    se.recent.remove(0);
+                }
+            }
         }
         "PostToolUse" => {
             if se.state == CState::Permission {
@@ -227,6 +260,7 @@ pub fn apply(json: &str) -> Alert {
         },
         "Stop" => {
             se.state = CState::Done;
+            se.phase = 3;
             let m = s(&v, "m");
             se.detail = if m.is_empty() { "Tamamlandı".into() } else { m.to_string() };
             alert = Alert::Done { project: se.project.clone(), text: se.detail.clone() };
@@ -285,7 +319,31 @@ fn is_ours(group: &Value) -> bool {
     group
         .get("hooks")
         .and_then(|h| h.as_array())
-        .is_some_and(|a| a.iter().any(|h| s(h, "command").to_lowercase().ends_with("seritbar.exe")))
+        .is_some_and(|a| {
+            a.iter().any(|h| {
+                let c = s(h, "command").to_lowercase();
+                c.ends_with("seritbar.exe") || c.ends_with("tepe.exe")
+            })
+        })
+}
+
+/// After the exe moved or was renamed, points our hooks at the new path.
+pub fn refresh_hook_path() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let exe = exe.display().to_string();
+    let Ok(text) = std::fs::read_to_string(settings_path()) else { return };
+    let Ok(root) = serde_json::from_str::<Value>(&text) else { return };
+    let stale = root
+        .get("hooks")
+        .and_then(|h| h.as_object())
+        .is_some_and(|h| {
+            h.values().filter_map(|a| a.as_array()).flatten().filter(|g| is_ours(g)).any(|g| {
+                g["hooks"].as_array().is_some_and(|a| a.iter().any(|x| s(x, "command") != exe))
+            })
+        });
+    if stale {
+        let _ = install(true);
+    }
 }
 
 pub fn hooks_installed() -> bool {
@@ -296,7 +354,7 @@ pub fn hooks_installed() -> bool {
         .is_some_and(|h| h.values().filter_map(|a| a.as_array()).flatten().any(is_ours))
 }
 
-/// Adds (or removes) Seritbar's async hooks in ~/.claude/settings.json,
+/// Adds (or removes) Tepe's async hooks in ~/.claude/settings.json,
 /// leaving every other setting and hook as it was.
 pub fn install(on: bool) -> Result<(), String> {
     let path = settings_path();
@@ -308,7 +366,7 @@ pub fn install(on: bool) -> Result<(), String> {
         .map_err(|e| format!("settings.json okunamadı: {e}"))?;
     let Some(obj) = root.as_object_mut() else { return Err("settings.json beklenen biçimde değil".into()) };
 
-    let backup = path.with_extension("json.seritbar-yedek");
+    let backup = path.with_extension("json.tepe-yedek");
     if path.exists() && !backup.exists() {
         std::fs::copy(&path, &backup).map_err(|e| format!("yedek alınamadı: {e}"))?;
     }

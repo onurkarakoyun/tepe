@@ -1,19 +1,25 @@
-# Seritbar
+# Tepe
 
-Windows için küçük, az bellek kullanan bir görev çubuğu / ada aracı (Rust, saf Win32).
+Windows için ekranın tepesinde duran küçük bir kişisel asistan: **Nova**. Rust ve saf Win32 ile yazıldı, az bellek kullanır.
 
-- **Çalan şarkı:** Spotify, tarayıcılar ve Windows medya oturumu kullanan her uygulama. Çerçeveli kapak resmi; uzun isimler kısaltılır, fare üzerine gelince kayar.
+- **Ada:** ekranın üst kenarına yapışık çentik. İçinde Nova'nın iki parlayan gözü var; müzikte sallanır, Claude çalışırken etrafa bakınır, izin beklerken irileşir, iş bitince güler, dinlerken gözleri sesle büyür, uzun süre bir şey olmazsa uyur.
+  - Üzerine gelince açılır: üstte tarih ve saat, solda Nova ve sekmeye göre büyük bir değer, altta simgeli sekme çubuğu (mikrofon, sekmeler, ayarlar dişlisi).
+  - Sekmeler: **Genel**, **Müzik** (kapak, kontroller, zamanlı şarkı sözleri), **Claude** (istek, son adımlar, OKU / DÜZENLE / TEST / BİTTİ), **Nova** (Gemini sohbeti), **Sistem** (CPU, GPU, VRAM, RAM, C: diski, ağ), **Cihazlar**.
+  - Küçükken tıklamalar arkasına geçer (tarayıcı sekmesi açmak gibi); fare üzerinde kısa bir an durunca açılır.
+- **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri. "İkisi birden" modunda şarkı adı adada tekrar yazılmaz.
+- **Nova (Gemini):** kendi ücretsiz API anahtarınla.
+  - `Ctrl+Alt+G` yazarak sorar, `Ctrl+Alt+Space` ya da mikrofon düğmesi sesle sorar.
+  - İstenirse "Nova" diye seslenince dinlemeye başlar (Ayarlar › Asistan; varsayılan kapalı). Uyandırma sözcüğü cihazdaki Windows konuşma tanıyıcısıyla tanınır; soru, kayıt olarak Gemini'ye gider, cevap Türkçe sesle okunur.
+  - Anahtar HKCU'da DPAPI ile şifreli saklanır. Model meşgulse sıradaki modele geçer.
+- **Oyun modu:** tam ekran oyun ya da video açıkken (Valorant, CS2, Fortnite ve diğerleri) iki pencere de gizlenir, zamanlayıcılar, pil okuma, sistem ölçümü ve uyandırma sözcüğü durur.
 - **Kablosuz cihaz pilleri:** Razer DeathAdder V3 Pro, SteelSeries Apex Pro Mini Wireless, HyperX Cloud III Wireless (USB alıcı üzerinden).
-- **Üç görünüm:** görev çubuğunda şerit (müzik ve pil), ekranın üst kenarına yapışık çentik şeklinde ada (her şey) ya da ikisi birden.
-- **Ada:** iki parlayan gözlü küçük bir yüz; müzikte sallanır, Claude çalışırken etrafa bakınır, izin beklerken irileşir, iş bitince güler, uzun süre bir şey olmazsa uyur. Üzerine gelince büyür; sekmeler: Genel (saat, tarih, özet), Müzik (kapak, ilerleme, zamanlı şarkı sözleri), Claude, Gemini, Cihazlar.
-- **Gemini:** kendi ücretsiz API anahtarınızla adadan soru sorun; `Ctrl+Alt+G` her yerden açar. Anahtar HKCU'da DPAPI ile şifreli saklanır.
-- **Şarkı sözleri:** lrclib.net'ten (anahtarsız); yalnız şarkı adı, sanatçı ve süre gönderilir. Ayarlardan kapatılabilir.
-- **Claude Code durumu:** Claude Code hook'ları üzerinden hangi oturumun çalıştığını, izin beklediğini ya da bitirdiğini gösterir, isterse bildirim verir.
-- Tepsi simgesi, ayarlar penceresi, düşük pil bildirimi, Windows ile başlatma.
+- **Şarkı sözleri:** lrclib.net'ten (anahtarsız); yalnız şarkı adı, sanatçı ve süre gönderilir.
+- **Claude Code durumu:** hook'lar üzerinden hangi oturumun çalıştığını, izin beklediğini ya da bitirdiğini gösterir.
+- Yatay ayarlar penceresi (kenar çubuğunda sayfalar), tepsi simgesi, düşük pil bildirimi, Windows ile başlatma.
 
-Programın kendi belleği yaklaşık 4–5 MB, exe yaklaşık 480 KB.
+Sistem sayaçları yalnızca Sistem sekmesi açıkken ölçülür. Windows kilit ekranı ayrı, korumalı bir masaüstünde çalışır; normal uygulamalar orada pencere gösteremez.
 
-Windows kilit ekranı ayrı, korumalı bir masaüstünde çalışır; normal uygulamalar orada pencere gösteremez. Kilit ekranında çalan şarkıyı Windows kendisi gösterir.
+Eski adı Seritbar'dı; ilk açılışta ayarlar, Gemini anahtarı ve otomatik başlatma kaydı yeni ada taşınır, Claude Code hook'ları yeni exe yoluna güncellenir.
 
 ## Derleme
 
@@ -25,14 +31,14 @@ Proje klasörünün yolu çok uzunsa (260 karakter sınırı) bağlayıcı hata 
 
 ## Claude Code bağlantısı
 
-Ayarlar › **Claude Code'a bağla**, `~/.claude/settings.json` dosyasına şu olaylar için `seritbar.exe hook` komutunu **async** hook olarak ekler: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, SessionEnd. İlk değişiklikten önce dosyanın yedeği `settings.json.seritbar-yedek` olarak alınır. Hook'lar Claude Code'a hiçbir şey geri yazmaz, yani onu bekletmez ve kararlarını etkilemez. Aynı düğme hook'ları geri kaldırır.
-
-Exe'yi başka bir klasöre taşırsanız bağlantıyı kapatıp yeniden açın (hook'lar exe'nin tam yolunu kullanır).
+Ayarlar › Claude Code › **Claude Code'a bağla**, `~/.claude/settings.json` dosyasına şu olaylar için `tepe.exe hook` komutunu **async** hook olarak ekler: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, SessionEnd. İlk değişiklikten önce dosyanın yedeği alınır. Hook'lar Claude Code'a hiçbir şey geri yazmaz, yani onu bekletmez ve kararlarını etkilemez. Aynı düğme hook'ları geri kaldırır. Exe taşınırsa Tepe açılışta hook yolunu kendisi günceller.
 
 ## Hata ayıklama
 
-- `SERITBAR_PREVIEW=home|music|claude|gemini|devices`: ada açık halde başlar (ekran görüntüsü için).
-- `SERITBAR_HOOK_LOG=<dosya>`: hook sürecinin aldığı ve gönderdiği veriyi dosyaya yazar.
+- `TEPE_PREVIEW=home|music|claude|gemini|system|devices`: ada açık halde başlar (ekran görüntüsü için).
+- `TEPE_ASK="soru"`: açılışta Nova'ya yazılı bir soru gönderir.
+- `TEPE_SETTINGS_PAGE=0..5`: ayarlar penceresi o sayfada açılır.
+- `TEPE_HOOK_LOG=<dosya>`: hook sürecinin aldığı ve gönderdiği veriyi dosyaya yazar.
 
 ## Pil protokolleri
 

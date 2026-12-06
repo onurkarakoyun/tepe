@@ -17,6 +17,19 @@ pub const WM_APP_UPDATE: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
 pub const WM_APP_OPEN: u32 = WM_APP + 3;
 pub const WM_APP_GEMINI: u32 = WM_APP + 4;
+pub const WM_APP_SYS: u32 = WM_APP + 5;
+pub const WM_APP_VOICE: u32 = WM_APP + 6;
+
+/// The app's name, and its little character's.
+pub const APP: &str = "Tepe";
+pub const BUDDY: &str = "Nova";
+
+/// True while a game or other fullscreen app runs: we hide and stop working.
+pub static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
 
 /// Square album art, premultiplied BGRA, `n`×`n`.
 pub struct Cover {
@@ -102,7 +115,32 @@ pub fn refresh_batteries() {
 
 // ---- registry ---------------------------------------------------------------
 
-const KEY: PCWSTR = w!("Software\\Seritbar");
+pub const KEY: PCWSTR = w!("Software\\Tepe");
+const OLD_KEY: PCWSTR = w!("Software\\Seritbar");
+
+/// Brings settings and autostart over from the app's old name (Seritbar).
+pub fn migrate() {
+    unsafe {
+        let mut probe = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, KEY, None, KEY_READ, &mut probe) == ERROR_SUCCESS {
+            let _ = RegCloseKey(probe);
+        } else if RegOpenKeyExW(HKEY_CURRENT_USER, OLD_KEY, None, KEY_READ, &mut probe) == ERROR_SUCCESS {
+            let mut new = HKEY::default();
+            if RegCreateKeyExW(HKEY_CURRENT_USER, KEY, None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, None, &mut new, None)
+                == ERROR_SUCCESS
+            {
+                let _ = RegCopyTreeW(probe, PCWSTR::null(), new);
+                let _ = RegCloseKey(new);
+            }
+            let _ = RegCloseKey(probe);
+        }
+        let mut size = 0u32;
+        if RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Seritbar"), RRF_RT_REG_SZ, None, None, Some(&mut size)) == ERROR_SUCCESS {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Seritbar"));
+            set_autostart(true);
+        }
+    }
+}
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 pub fn reg_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
@@ -143,6 +181,12 @@ pub struct Settings {
     pub claude_alert: bool,
     /// time-synced lyrics from lrclib.net in the island
     pub lyrics: bool,
+    /// hide and pause while a game or fullscreen app runs
+    pub game_hide: bool,
+    /// listen for the buddy's name ("Nova") to start a voice question
+    pub wake: bool,
+    /// read Gemini's answers aloud
+    pub speak: bool,
 }
 
 impl Settings {
@@ -167,6 +211,9 @@ pub fn settings() -> Settings {
         low_alert: g(w!("LowAlert"), true),
         claude_alert: g(w!("ClaudeAlert"), true),
         lyrics: g(w!("Lyrics"), true),
+        game_hide: g(w!("GameHide"), true),
+        wake: g(w!("Wake"), false),
+        speak: g(w!("Speak"), true),
     }
 }
 
@@ -180,6 +227,9 @@ pub fn save(s: &Settings) {
         (w!("LowAlert"), s.low_alert),
         (w!("ClaudeAlert"), s.claude_alert),
         (w!("Lyrics"), s.lyrics),
+        (w!("GameHide"), s.game_hide),
+        (w!("Wake"), s.wake),
+        (w!("Speak"), s.speak),
     ] {
         set_reg_dword(KEY, n, v as u32);
     }
@@ -211,7 +261,7 @@ pub fn accent() -> u32 {
 pub fn autostart_enabled() -> bool {
     let mut size = 0u32;
     unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Seritbar"), RRF_RT_REG_SZ, None, None, Some(&mut size))
+        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Tepe"), RRF_RT_REG_SZ, None, None, Some(&mut size))
             == ERROR_SUCCESS
     }
 }
@@ -224,13 +274,13 @@ pub fn set_autostart(on: bool) {
             let _ = RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 RUN_KEY,
-                w!("Seritbar"),
+                w!("Tepe"),
                 REG_SZ.0,
                 Some(v.as_ptr() as *const c_void),
                 (v.len() * 2) as u32,
             );
         } else {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Seritbar"));
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Tepe"));
         }
     }
 }

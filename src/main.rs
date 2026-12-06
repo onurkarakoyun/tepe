@@ -12,7 +12,9 @@ mod media;
 mod overlay;
 mod settings_win;
 mod state;
+mod sysmon;
 mod tray;
+mod voice;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("hook") {

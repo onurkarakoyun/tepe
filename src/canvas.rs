@@ -98,6 +98,19 @@ fn rr_dist(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
+/// GDI's grayscale anti-aliasing looks thin and grey as light text on a
+/// dark surface; lifting the coverage makes glyphs crisp and full.
+fn gamma(c: u32) -> u32 {
+    static T: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = [0u8; 256];
+        for (i, v) in t.iter_mut().enumerate() {
+            *v = ((i as f32 / 255.0).powf(0.72) * 255.0 + 0.5) as u8;
+        }
+        t
+    })[c.min(255) as usize] as u32
+}
+
 pub fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
@@ -342,7 +355,7 @@ impl Canvas {
             for col in x0..x1 {
                 let i = (row * cw + col) as usize;
                 let m = unsafe { *mbits.add(i) };
-                let cov = (m & 255).max((m >> 8) & 255).max((m >> 16) & 255);
+                let cov = gamma((m & 255).max((m >> 8) & 255).max((m >> 16) & 255));
                 if cov > 0 {
                     over(unsafe { &mut *bits.add(i) }, c, a * edge * cov as f32 / 255.0);
                 }
@@ -392,7 +405,7 @@ impl Canvas {
             for col in x0..x1 {
                 let i = (row * cw + col) as usize;
                 let m = unsafe { *mbits.add(i) };
-                let cov = (m & 255).max((m >> 8) & 255).max((m >> 16) & 255);
+                let cov = gamma((m & 255).max((m >> 8) & 255).max((m >> 16) & 255));
                 if cov > 0 {
                     over(unsafe { &mut *bits.add(i) }, c, a * cov as f32 / 255.0);
                 }
@@ -436,7 +449,7 @@ impl Canvas {
             for row in y0..y1 {
                 let i = (row * cw + col) as usize;
                 let m = unsafe { *mbits.add(i) };
-                let cov = (m & 255).max((m >> 8) & 255).max((m >> 16) & 255);
+                let cov = gamma((m & 255).max((m >> 8) & 255).max((m >> 16) & 255));
                 if cov > 0 {
                     over(unsafe { &mut *bits.add(i) }, c, a * edge * cov as f32 / 255.0);
                 }

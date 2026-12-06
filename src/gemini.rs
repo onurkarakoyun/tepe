@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use windows::core::{w, PCWSTR};
+use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Registry::*;
@@ -13,8 +13,9 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use crate::{http, state};
 
-const KEY: PCWSTR = w!("Software\\Seritbar");
-const MODELS: [&str; 2] = ["gemini-flash-latest", "gemini-3.6-flash"];
+use crate::state::KEY;
+/// Tried in order: when one is busy, missing or slow, the next one answers.
+const MODELS: [&str; 3] = ["gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"];
 
 #[derive(Clone, PartialEq)]
 pub enum Status {
@@ -45,7 +46,7 @@ pub fn set_key(k: &str) {
             return;
         }
         let mut out = CRYPT_INTEGER_BLOB::default();
-        if CryptProtectData(&blob(k.as_bytes()), w!("Seritbar"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_ok() {
+        if CryptProtectData(&blob(k.as_bytes()), w!("Tepe"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_ok() {
             let _ = RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 KEY,
@@ -137,56 +138,132 @@ fn now_text() -> String {
     )
 }
 
+fn history(c: &Chat) -> Vec<Value> {
+    let skip = c.turns.len().saturating_sub(12);
+    c.turns
+        .iter()
+        .skip(skip)
+        .map(|(user, t)| json!({"role": if *user { "user" } else { "model" }, "parts": [{"text": t}]}))
+        .collect()
+}
+
+/// A typed question.
 pub fn ask(q: &str) {
     let q = q.trim().to_string();
     if q.is_empty() {
         return;
     }
-    let contents: Vec<Value> = {
+    let contents = {
         let mut c = CHAT.lock().unwrap();
         if c.status == Status::Waiting {
             return;
         }
         c.turns.push((true, q));
         c.status = Status::Waiting;
-        let skip = c.turns.len().saturating_sub(12);
-        c.turns
-            .iter()
-            .skip(skip)
-            .map(|(user, t)| json!({"role": if *user { "user" } else { "model" }, "parts": [{"text": t}]}))
-            .collect()
+        history(&c)
     };
-    state::post(state::WM_APP_UPDATE);
+    state::post(state::WM_APP_GEMINI);
     std::thread::spawn(move || {
-        let r = call(contents);
-        let mut c = CHAT.lock().unwrap();
-        match r {
-            Ok(a) => {
-                c.turns.push((false, a));
-                c.status = Status::Idle;
-            }
-            Err(e) => c.status = Status::Error(e),
-        }
-        drop(c);
-        state::post(state::WM_APP_GEMINI);
+        let r = call(contents, None).map(|t| plain(&t));
+        finish(r.map(|a| (None, a)), false);
     });
 }
 
-fn call(contents: Vec<Value>) -> Result<String, String> {
+/// A spoken question (WAV bytes). Gemini writes down what it heard and
+/// answers; the answer is read aloud if that is turned on.
+pub fn ask_audio(wav: Vec<u8>) {
+    let mut contents = {
+        let mut c = CHAT.lock().unwrap();
+        if c.status == Status::Waiting {
+            return;
+        }
+        c.status = Status::Waiting;
+        history(&c)
+    };
+    state::post(state::WM_APP_GEMINI);
+    contents.push(json!({"role": "user", "parts": [
+        {"inline_data": {"mime_type": "audio/wav", "data": crate::voice::base64(&wav)}},
+        {"text": "Bu kayıt kullanıcının sesli sorusu. 'soru' alanına duyduğunu aynen yaz, \
+                  'cevap' alanına sesli okunacak kısa bir cevap ver (emoji, liste ve Markdown kullanma). \
+                  Kayıtta anlaşılır bir soru yoksa soru alanını boş bırak."}
+    ]}));
+    let gen = json!({
+        "responseMimeType": "application/json",
+        "responseSchema": {
+            "type": "OBJECT",
+            "properties": {"soru": {"type": "STRING"}, "cevap": {"type": "STRING"}},
+            "required": ["soru", "cevap"]
+        }
+    });
+    std::thread::spawn(move || {
+        let r = call(contents, Some(gen)).and_then(|t| {
+            let v: Value = serde_json::from_str(t.trim()).map_err(|_| "Cevap anlaşılamadı".to_string())?;
+            let q = v["soru"].as_str().unwrap_or("").trim().to_string();
+            let a = plain(v["cevap"].as_str().unwrap_or(""));
+            if q.is_empty() {
+                return Err("Sesini anlayamadım, bir daha dener misin?".into());
+            }
+            Ok((Some(q), a))
+        });
+        finish(r, true);
+    });
+}
+
+fn finish(r: Result<(Option<String>, String), String>, spoken: bool) {
+    let mut c = CHAT.lock().unwrap();
+    let mut say = None;
+    match r {
+        Ok((q, a)) => {
+            if let Some(q) = q {
+                c.turns.push((true, q));
+            }
+            if spoken && state::settings().speak {
+                say = Some(a.clone());
+            }
+            c.turns.push((false, a));
+            c.status = Status::Idle;
+        }
+        Err(e) => {
+            if spoken && state::settings().speak {
+                say = Some(e.clone());
+            }
+            c.status = Status::Error(e);
+        }
+    }
+    drop(c);
+    match say {
+        Some(t) => crate::voice::speak(&t),
+        None if spoken => crate::voice::stop_speaking(),
+        None => {}
+    }
+    state::post(state::WM_APP_GEMINI);
+}
+
+fn call(contents: Vec<Value>, gen: Option<Value>) -> Result<String, String> {
     let key = get_key().ok_or("Önce Ayarlar'dan Gemini API anahtarını ekle")?;
-    let body = json!({
+    let mut body = json!({
         "system_instruction": {"parts": [{"text": format!(
-            "Sen Seritbar'ın içindeki kişisel asistansın; ekranın üstündeki küçük bir panelde görünüyorsun. \
+            "Senin adın Nova; Tepe uygulamasının içindeki kişisel asistansın ve ekranın üstündeki küçük bir panelde iki parlayan gözle görünüyorsun. \
              Kısa ve net cevap ver, gerekmedikçe birkaç cümleyi geçme. Kullanıcının dilinde yaz (genelde Türkçe). \
              Başlık ve tablo kullanma. Şu an: {}.", now_text())}]},
         "contents": contents,
-    })
-    .to_string();
+    });
+    if let Some(g) = gen {
+        body["generationConfig"] = g;
+    }
+    let body = body.to_string();
     let headers = format!("Content-Type: application/json\r\nx-goog-api-key: {key}\r\n");
     let mut last = String::new();
     for model in MODELS {
         let path = format!("/v1beta/models/{model}:generateContent");
-        let (status, resp) = http::request("POST", "generativelanguage.googleapis.com", &path, &headers, body.as_bytes())?;
+        let (status, resp) = match http::request("POST", "generativelanguage.googleapis.com", &path, &headers, body.as_bytes()) {
+            Ok(r) => r,
+            Err(e) => {
+                // a timeout on a busy model: try the next one
+                last = e;
+                continue;
+            }
+        };
         let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
         if status == 200 {
             let text: String = v["candidates"][0]["content"]["parts"]
@@ -201,16 +278,17 @@ fn call(contents: Vec<Value>) -> Result<String, String> {
             if text.trim().is_empty() {
                 return Err("Gemini boş cevap döndü".into());
             }
-            return Ok(plain(&text));
+            return Ok(text);
         }
         let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
         last = match status {
             400 if msg.contains("API key") => "API anahtarı geçersiz".into(),
             401 | 403 => "API anahtarı reddedildi".into(),
             429 => "Gemini kotası doldu, biraz sonra dene".into(),
+            500 | 503 | 504 => "Gemini şu an çok yoğun, birazdan tekrar dene".into(),
             _ => format!("Gemini hatası ({status})"),
         };
-        if status != 404 {
+        if !matches!(status, 404 | 500 | 503 | 504) {
             break;
         }
     }

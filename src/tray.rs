@@ -53,7 +53,7 @@ pub fn add(h: HWND) {
     n.uCallbackMessage = WM_APP_TRAY;
     n.hIcon = icon();
     let tip = TIP.lock().unwrap().clone();
-    copy(&mut n.szTip, if tip.is_empty() { "Seritbar" } else { &tip });
+    copy(&mut n.szTip, if tip.is_empty() { "Tepe" } else { &tip });
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &n);
     }

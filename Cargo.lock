@@ -105,14 +105,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "seritbar"
-version = "0.2.0"
-dependencies = [
- "serde_json",
- "windows",
-]
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -132,6 +124,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tepe"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "windows",
+ "windows-collections",
 ]
 
 [[package]]

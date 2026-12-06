@@ -1,11 +1,12 @@
 [package]
-name = "seritbar"
+name = "tepe"
 version = "0.2.0"
 edition = "2021"
-description = "Görev çubuğunda ve ekranın üstünde şarkı, pil, Claude Code ve Gemini"
+description = "Tepe: ekranın tepesinde kişisel asistan Nova; şarkı, pil, sistem, Claude Code ve Gemini"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
+windows-collections = "0.3"
 
 [dependencies.windows]
 version = "0.62"
@@ -33,11 +34,19 @@ features = [
     "Win32_Security_Cryptography",
     "Win32_System_Memory",
     "Win32_UI_Controls",
+    "Win32_System_Performance",
+    "Win32_Media",
+    "Win32_Media_Audio",
     "Graphics_Imaging",
     "Storage_Streams",
     "Foundation",
     "Foundation_Collections",
     "Media_Control",
+    "Media_Core",
+    "Media_Playback",
+    "Media_SpeechRecognition",
+    "Media_SpeechSynthesis",
+    "Globalization",
 ]
 
 [profile.release]

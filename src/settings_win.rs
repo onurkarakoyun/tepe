@@ -1,6 +1,7 @@
-//! Settings window, custom drawn in a Windows 11 dark style.
+//! Settings window: a landscape Windows 11 style dialog with a sidebar of
+//! pages on the left and the page's cards on the right.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
 use windows::core::w;
@@ -18,11 +19,15 @@ use crate::state;
 
 #[derive(Clone, Copy)]
 enum Act {
+    Page(usize),
     Mode(u32),
     Lyrics,
     GeminiKey,
     GeminiGet,
     GeminiRemove,
+    Wake,
+    Speak,
+    GameHide,
     Side(bool),
     Expand,
     Cover,
@@ -37,15 +42,27 @@ enum Act {
 
 thread_local! {
     static WIN: RefCell<Option<(HWND, Vec<(RECT, Act)>)>> = const { RefCell::new(None) };
-    /// (scroll offset, content height) in pixels
-    static SCROLL: RefCell<(i32, i32)> = const { RefCell::new((0, 0)) };
+    static PAGE: Cell<usize> = const { Cell::new(0) };
 }
 
 const BG: u32 = 0x202020;
+const SIDE: u32 = 0x1A1A1A;
 const CARD: u32 = 0x2B2B2B;
 const LINE: u32 = 0x1D1D1D;
 const WHITE: u32 = 0xFFFFFF;
-const WIDTH: i32 = 480;
+const WIDTH: i32 = 800;
+const HEIGHT: i32 = 560;
+const SIDE_W: i32 = 220;
+
+/// (icon, title, subtitle)
+const PAGES: [(&str, &str, &str); 6] = [
+    ("\u{E790}", "Görünüm", "Tepe nerede ve nasıl görünsün"),
+    ("\u{E8D6}", "İçerik", "Kapak, sözler ve pil bilgileri"),
+    ("\u{E99A}", "Asistan", "Nova: Gemini ile çalışan sesli asistan"),
+    ("\u{E943}", "Claude Code", "Claude'un ne yaptığını adada gör"),
+    ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
+    ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
+];
 
 pub fn refresh() {
     WIN.with(|w| {
@@ -81,10 +98,14 @@ struct Painter<'a> {
     dpi: u32,
     hits: Vec<(RECT, Act)>,
     accent: u32,
+    /// content column
+    x0: i32,
+    w: i32,
     f_h1: Font,
+    f_h2: Font,
     f_label: Font,
     f_sub: Font,
-    f_sec: Font,
+    f_nav: Font,
     f_icon: Font,
 }
 
@@ -96,16 +117,9 @@ impl Painter<'_> {
         v * self.dpi as f32 / 96.0
     }
 
-    fn section(&mut self, y: &mut i32, title: &str) {
-        let (x, w, h) = (self.s(22), self.s(WIDTH - 44), self.s(20));
-        self.c.text(x, *y, w, h, title, &self.f_sec, WHITE, 1.0, Align::Left);
-        *y += h + self.s(8);
-    }
-
     fn card(&mut self, y: &mut i32, rows: Vec<Row>) {
-        let x = self.s(20);
-        let w = self.s(WIDTH - 40);
-        let heights: Vec<i32> = rows.iter().map(|r| self.s(if r.sub.is_some() { 62 } else { 50 })).collect();
+        let (x, w) = (self.x0, self.w);
+        let heights: Vec<i32> = rows.iter().map(|r| self.s(if r.sub.is_some() { 64 } else { 52 })).collect();
         let total: i32 = heights.iter().sum::<i32>() + (rows.len() as i32 - 1);
         self.c.fill_rrect(x as f32, *y as f32, w as f32, total as f32, self.sf(8.0), CARD, 1.0);
         self.c.stroke_rrect(x as f32, *y as f32, w as f32, total as f32, self.sf(8.0), 1.0, 0x000000, 0.25);
@@ -118,36 +132,36 @@ impl Painter<'_> {
             self.row(x, ry, w, rh, r);
             ry += rh;
         }
-        *y += total + self.s(18);
+        *y += total + self.s(16);
     }
 
     fn row(&mut self, x: i32, y: i32, w: i32, h: i32, r: Row) {
         let a = if r.enabled { 1.0 } else { 0.4 };
-        let mut lx = x + self.s(16);
+        let mut lx = x + self.s(18);
         if let Some(ic) = r.icon {
             self.c.text(lx, y, self.s(20), h, ic, &self.f_icon, WHITE, a, Align::Left);
-            lx += self.s(30);
+            lx += self.s(32);
         }
-        let right = x + w - self.s(16);
+        let right = x + w - self.s(18);
         let ctrl_w = match r.ctrl {
-            Ctrl::Seg(ref l, ..) => self.s(if l.len() > 2 { 282 } else { 222 }),
+            Ctrl::Seg(ref l, ..) => self.s(if l.len() > 2 { 300 } else { 230 }),
             Ctrl::Button(..) => self.s(150),
             Ctrl::Toggle(..) => self.s(124),
-            Ctrl::Info(..) => self.s(170),
+            Ctrl::Info(ref t, _) => self.c.measure(t, &self.f_label) + self.s(16),
         };
         let label_w = right - lx - ctrl_w;
         match r.sub {
             Some(sub) => {
-                let top = y + (h - self.s(38)) / 2;
+                let top = y + (h - self.s(40)) / 2;
                 self.c.text(lx, top, label_w, self.s(20), &r.label, &self.f_label, WHITE, a, Align::Left);
-                self.c.text(lx, top + self.s(20), label_w, self.s(18), sub, &self.f_sub, WHITE, a * 0.6, Align::Left);
+                self.c.text(lx, top + self.s(21), label_w, self.s(18), sub, &self.f_sub, WHITE, a * 0.6, Align::Left);
             }
             None => self.c.text(lx, y, label_w, h, &r.label, &self.f_label, WHITE, a, Align::Left),
         }
         let cy = y + h / 2;
         match r.ctrl {
             Ctrl::Button(text, act) => {
-                let (bw, bh) = (self.s(130), self.s(30));
+                let (bw, bh) = (self.s(136), self.s(32));
                 let (bx, by) = (right - bw, cy - bh / 2);
                 let (xf, yf, rad) = (bx as f32, by as f32, self.sf(5.0));
                 self.c.fill_rrect(xf, yf, bw as f32, bh as f32, rad, 0x373737, a);
@@ -159,30 +173,24 @@ impl Painter<'_> {
             }
             Ctrl::Seg(labels, sel, acts) => {
                 let n = labels.len() as i32;
-                let (sw, sh) = (self.s(if n > 2 { 270 } else { 210 }), self.s(32));
+                let (sw, sh) = (self.s(if n > 2 { 290 } else { 220 }), self.s(32));
                 let sx = right - sw;
                 let sy = cy - sh / 2;
                 self.c.fill_rrect(sx as f32, sy as f32, sw as f32, sh as f32, self.sf(6.0), 0x1F1F1F, a);
                 self.c.stroke_rrect(sx as f32, sy as f32, sw as f32, sh as f32, self.sf(6.0), 1.0, 0x3C3C3C, a);
-                let half = sw / n;
+                let part = sw / n;
                 for i in 0..labels.len() {
-                    let hx = sx + half * i as i32;
+                    let hx = sx + part * i as i32;
                     if i == sel {
                         let p = self.s(3);
-                        self.c.fill_rrect(
-                            (hx + p) as f32,
-                            (sy + p) as f32,
-                            (half - 2 * p) as f32,
-                            (sh - 2 * p) as f32,
-                            self.sf(4.0),
-                            self.accent,
-                            a,
-                        );
+                        let (fx, fy) = ((hx + p) as f32, (sy + p) as f32);
+                        let (fw, fh) = ((part - 2 * p) as f32, (sh - 2 * p) as f32);
+                        self.c.fill_rrect(fx, fy, fw, fh, self.sf(4.0), self.accent, a);
                     }
                     let tc = if i == sel { 0x000000 } else { WHITE };
-                    self.c.text(hx, sy, half, sh, labels[i], &self.f_sub, tc, a, Align::Center);
+                    self.c.text(hx, sy, part, sh, labels[i], &self.f_sub, tc, a, Align::Center);
                     if r.enabled {
-                        self.hits.push((RECT { left: hx, top: sy, right: hx + half, bottom: sy + sh }, acts[i]));
+                        self.hits.push((RECT { left: hx, top: sy, right: hx + part, bottom: sy + sh }, acts[i]));
                     }
                 }
             }
@@ -207,11 +215,12 @@ impl Painter<'_> {
                 }
             }
             Ctrl::Info(text, color) => {
-                self.c.text(right - self.s(160), y, self.s(160), h, &text, &self.f_label, color, a, Align::Right);
+                self.c.text(right - ctrl_w, y, ctrl_w, h, &text, &self.f_label, color, a, Align::Right);
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn button(&mut self, x: i32, y: i32, w: i32, h: i32, text: &str, primary: bool, act: Act) {
         let (xf, yf, wf, hf, r) = (x as f32, y as f32, w as f32, h as f32, self.sf(5.0));
         if primary {
@@ -244,130 +253,187 @@ fn battery_text(b: &Battery) -> (String, u32) {
     }
 }
 
-/// Paints the whole window and returns its content height and click areas.
-fn paint(c: &mut Canvas, dpi: u32) -> (i32, Vec<(RECT, Act)>) {
+/// Paints the whole window and returns its click areas.
+fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
     let s = |v: i32| v * dpi as i32 / 96;
-    let ui = w!("Segoe UI");
+    let text = w!("Segoe UI Variable Text");
+    let disp = w!("Segoe UI Variable Display");
+    let side = s(SIDE_W);
     let mut p = Painter {
         c,
         dpi,
         hits: Vec::new(),
         accent: state::accent(),
-        f_h1: Font::new(s(22), 600, ui),
-        f_label: Font::new(s(13), 400, ui),
-        f_sub: Font::new(s(12), 400, ui),
-        f_sec: Font::new(s(13), 600, ui),
+        x0: side + s(28),
+        w: cw - side - s(56),
+        f_h1: Font::new(s(26), 600, disp),
+        f_h2: Font::new(s(20), 600, disp),
+        f_label: Font::new(s(14), 400, text),
+        f_sub: Font::new(s(12), 400, text),
+        f_nav: Font::new(s(14), 400, text),
         f_icon: Font::new(s(16), 400, w!("Segoe Fluent Icons")),
     };
     p.c.clear(0xFF00_0000 | BG);
     let set = state::settings();
-    let batts = state::STATE.lock().unwrap().batteries.clone();
+    let page = PAGE.with(|p| p.get()).min(PAGES.len() - 1);
 
-    let mut y = s(18);
-    p.c.text(s(22), y, s(300), s(32), "Seritbar", &p.f_h1, WHITE, 1.0, Align::Left);
-    y += s(32);
-    p.c.text(s(22), y, s(400), s(18), "Şarkı, piller, Claude Code ve Gemini", &p.f_sub, WHITE, 0.6, Align::Left);
-    y += s(34);
-
-    p.section(&mut y, "Görünüm");
-    let mut side = row(
-        "Görev çubuğundaki yeri",
-        None,
-        Ctrl::Seg(vec!["Saatin yanı", "Sol uç"], if set.bottom_right { 0 } else { 1 }, vec![Act::Side(true), Act::Side(false)]),
-    );
-    side.enabled = set.strip();
-    let mut expand = row("Üzerine gelince büyüsün", Some("Ada; şerit yalnız müzik ve pili gösterir"), Ctrl::Toggle(set.expand, Act::Expand));
-    expand.enabled = set.island();
-    p.card(
-        &mut y,
-        vec![
-            row(
-                "Nerede gösterilsin",
-                None,
-                Ctrl::Seg(
-                    vec!["Görev çubuğu", "Üstte ada", "İkisi birden"],
-                    set.mode as usize,
-                    vec![Act::Mode(0), Act::Mode(1), Act::Mode(2)],
-                ),
-            ),
-            side,
-            expand,
-        ],
-    );
-
-    p.section(&mut y, "İçerik");
-    p.card(
-        &mut y,
-        vec![
-            row("Albüm kapağı", None, Ctrl::Toggle(set.cover, Act::Cover)),
-            row("Pil seviyeleri", None, Ctrl::Toggle(set.batteries, Act::Batteries)),
-            row("Şarkı sözleri", Some("Adada; lrclib.net'ten şarkı adına göre bulunur"), Ctrl::Toggle(set.lyrics, Act::Lyrics)),
-            row("Düşük pil bildirimi", Some("%15'in altına inince bir kez uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
-        ],
-    );
-
-    p.section(&mut y, "Claude Code");
-    p.card(
-        &mut y,
-        vec![
-            row(
-                "Claude Code'a bağla",
-                Some("Hook'ları ~/.claude/settings.json'a ekler"),
-                Ctrl::Toggle(crate::claude::hooks_installed(), Act::ClaudeHooks),
-            ),
-            row(
-                "Claude bildirimleri",
-                Some("Bitince ya da izin isteyince haber verir"),
-                Ctrl::Toggle(set.claude_alert, Act::ClaudeAlert),
-            ),
-        ],
-    );
-
-    p.section(&mut y, "Gemini");
-    let has = crate::gemini::has_key();
-    let mut grows = vec![row(
-        if has { "API anahtarı kayıtlı" } else { "API anahtarı" },
-        Some("Şifreli saklanır; yalnız soru sorunca kullanılır"),
-        Ctrl::Button(if has { "Değiştir" } else { "Anahtar ekle" }, Act::GeminiKey),
-    )];
-    if has {
-        grows.push(row("Anahtarı sil", None, Ctrl::Button("Sil", Act::GeminiRemove)));
-    } else {
-        grows.push(row("Ücretsiz anahtar al", Some("Google AI Studio açılır"), Ctrl::Button("Tarayıcıda aç", Act::GeminiGet)));
+    // ---- sidebar
+    p.c.fill_rrect(0.0, 0.0, side as f32, ch as f32, 0.0, SIDE, 1.0);
+    // a small Nova face as the logo
+    let (lx, ly) = (s(24), s(22));
+    let u = s(36);
+    p.c.fill_rrect(lx as f32, ly as f32, u as f32, u as f32, p.sf(10.0), 0x000000, 1.0);
+    for k in [-1.0f32, 1.0] {
+        let ex = lx as f32 + u as f32 / 2.0 + k * p.sf(6.0) - p.sf(2.5);
+        p.c.fill_rrect(ex, ly as f32 + p.sf(11.0), p.sf(5.0), p.sf(13.0), p.sf(2.5), 0xEAF4FF, 1.0);
     }
-    grows.push(row("Kısayol", Some("Her yerden Gemini'ye sor"), Ctrl::Info("Ctrl+Alt+G".into(), WHITE)));
-    p.card(&mut y, grows);
+    p.c.text(lx + u + s(12), ly - s(2), s(150), s(24), "Tepe", &p.f_h2, WHITE, 1.0, Align::Left);
+    p.c.text(lx + u + s(12), ly + s(20), s(150), s(18), "Asistanın: Nova", &p.f_sub, WHITE, 0.55, Align::Left);
 
-    p.section(&mut y, "Cihazlar");
-    let rows: Vec<Row> = if batts.is_empty() {
-        vec![row("Bağlı kablosuz cihaz bulunamadı", None, Ctrl::Info(String::new(), WHITE))]
-    } else {
-        batts
-            .iter()
-            .map(|b| {
-                let (t, c) = battery_text(b);
-                Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true }
-            })
-            .collect()
-    };
-    p.card(&mut y, rows);
+    let mut ny = s(86);
+    let nh = s(38);
+    for (i, (icon, title, _)) in PAGES.iter().enumerate() {
+        let (nx, nw) = (s(10), side - s(20));
+        if i == page {
+            p.c.fill_rrect(nx as f32, ny as f32, nw as f32, nh as f32, p.sf(6.0), 0x2D2D2D, 1.0);
+            p.c.fill_rrect(nx as f32, (ny + s(11)) as f32, p.sf(3.0), (nh - s(22)) as f32, p.sf(1.5), p.accent, 1.0);
+        }
+        let a = if i == page { 1.0 } else { 0.8 };
+        p.c.text(nx + s(16), ny, s(20), nh, icon, &p.f_icon, WHITE, a, Align::Left);
+        p.c.text(nx + s(46), ny, nw - s(50), nh, title, &p.f_nav, WHITE, a, Align::Left);
+        p.hits.push((RECT { left: nx, top: ny, right: nx + nw, bottom: ny + nh }, Act::Page(i)));
+        ny += nh + s(4);
+    }
+    p.c.text(s(24), ch - s(34), side - s(40), s(18), "Sürüm 0.2", &p.f_sub, WHITE, 0.35, Align::Left);
 
-    p.section(&mut y, "Genel");
-    p.card(&mut y, vec![row("Windows ile başlat", None, Ctrl::Toggle(state::autostart_enabled(), Act::Autostart))]);
+    // ---- page
+    let (_, title, sub) = PAGES[page];
+    let mut y = s(24);
+    p.c.text(p.x0, y, p.w, s(36), title, &p.f_h1, WHITE, 1.0, Align::Left);
+    y += s(38);
+    p.c.text(p.x0, y, p.w, s(18), sub, &p.f_sub, WHITE, 0.55, Align::Left);
+    y += s(32);
 
-    y += s(2);
-    let bw = s(130);
-    p.button(s(20), y, s(150), s(34), "Uygulamadan çık", false, Act::Quit);
-    p.button(s(WIDTH - 20) - bw, y, bw, s(34), "Tamam", true, Act::Close);
-    y += s(34) + s(20);
-    (y, p.hits)
+    match page {
+        0 => {
+            let mut side_row = row(
+                "Görev çubuğundaki yeri",
+                None,
+                Ctrl::Seg(vec!["Saatin yanı", "Sol uç"], if set.bottom_right { 0 } else { 1 }, vec![Act::Side(true), Act::Side(false)]),
+            );
+            side_row.enabled = set.strip();
+            let mut expand = row("Üzerine gelince büyüsün", Some("Ada açılır; tıklamalar küçükken arkasına geçer"), Ctrl::Toggle(set.expand, Act::Expand));
+            expand.enabled = set.island();
+            p.card(
+                &mut y,
+                vec![
+                    row(
+                        "Nerede gösterilsin",
+                        Some("İkisi birden: şeritte müzik ve pil, adada her şey"),
+                        Ctrl::Seg(
+                            vec!["Görev çubuğu", "Üstte ada", "İkisi birden"],
+                            set.mode as usize,
+                            vec![Act::Mode(0), Act::Mode(1), Act::Mode(2)],
+                        ),
+                    ),
+                    side_row,
+                    expand,
+                ],
+            );
+        }
+        1 => p.card(
+            &mut y,
+            vec![
+                row("Albüm kapağı", None, Ctrl::Toggle(set.cover, Act::Cover)),
+                row("Pil seviyeleri", Some("Görev çubuğu şeridinde"), Ctrl::Toggle(set.batteries, Act::Batteries)),
+                row("Şarkı sözleri", Some("Adanın Müzik sekmesinde; lrclib.net'ten bulunur"), Ctrl::Toggle(set.lyrics, Act::Lyrics)),
+                row("Düşük pil bildirimi", Some("%15'in altına inince bir kez uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
+            ],
+        ),
+        2 => {
+            let has = crate::gemini::has_key();
+            let mut rows = vec![row(
+                if has { "Gemini API anahtarı kayıtlı" } else { "Gemini API anahtarı" },
+                Some("Şifreli saklanır; yalnız soru sorunca kullanılır"),
+                Ctrl::Button(if has { "Değiştir" } else { "Anahtar ekle" }, Act::GeminiKey),
+            )];
+            if has {
+                rows.push(row("Anahtarı sil", None, Ctrl::Button("Sil", Act::GeminiRemove)));
+            } else {
+                rows.push(row("Ücretsiz anahtar al", Some("Google AI Studio açılır"), Ctrl::Button("Tarayıcıda aç", Act::GeminiGet)));
+            }
+            let mut wake = row(
+                "\"Nova\" diye seslenince dinlesin",
+                Some("Uyandırma sözcüğü cihazda tanınır; mikrofon açık kalır"),
+                Ctrl::Toggle(set.wake, Act::Wake),
+            );
+            wake.enabled = has;
+            rows.push(wake);
+            rows.push(row("Cevapları sesli oku", Some("Sesli sorulara Türkçe sesle cevap verir"), Ctrl::Toggle(set.speak, Act::Speak)));
+            rows.push(row("Kısayollar", Some("Yazarak sor · sesle sor"), Ctrl::Info("Ctrl+Alt+G  ·  Ctrl+Alt+Space".into(), WHITE)));
+            p.card(&mut y, rows);
+        }
+        3 => p.card(
+            &mut y,
+            vec![
+                row(
+                    "Claude Code'a bağla",
+                    Some("Hook'ları ~/.claude/settings.json'a ekler"),
+                    Ctrl::Toggle(crate::claude::hooks_installed(), Act::ClaudeHooks),
+                ),
+                row("Claude bildirimleri", Some("Bitince ya da izin isteyince haber verir"), Ctrl::Toggle(set.claude_alert, Act::ClaudeAlert)),
+            ],
+        ),
+        4 => {
+            let batts = state::STATE.lock().unwrap().batteries.clone();
+            let rows: Vec<Row> = if batts.is_empty() {
+                vec![row("Bağlı kablosuz cihaz bulunamadı", None, Ctrl::Info(String::new(), WHITE))]
+            } else {
+                batts
+                    .iter()
+                    .map(|b| {
+                        let (t, c) = battery_text(b);
+                        Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true }
+                    })
+                    .collect()
+            };
+            p.card(&mut y, rows);
+        }
+        _ => {
+            p.card(
+                &mut y,
+                vec![
+                    row("Windows ile başlat", None, Ctrl::Toggle(state::autostart_enabled(), Act::Autostart)),
+                    row(
+                        "Oyunlarda gizlen ve dur",
+                        Some("Tam ekran oyun ya da video açıkken kaybolur, arka planda çalışmaz"),
+                        Ctrl::Toggle(set.game_hide, Act::GameHide),
+                    ),
+                ],
+            );
+            p.card(&mut y, vec![row("Uygulamayı kapat", Some("Tepe ve Nova tamamen kapanır"), Ctrl::Button("Çıkış", Act::Quit))]);
+        }
+    }
+
+    let bw = s(120);
+    let (bx, by) = (cw - s(28) - bw, ch - s(24) - s(34));
+    p.button(bx, by, bw, s(34), "Tamam", true, Act::Close);
+    p.hits
 }
 
 fn apply(h: HWND, a: Act) {
     let mut s = state::settings();
     match a {
+        Act::Page(i) => {
+            PAGE.with(|p| p.set(i));
+            refresh();
+            return;
+        }
         Act::Mode(m) => s.mode = m,
         Act::Lyrics => s.lyrics = !s.lyrics,
+        Act::Wake => s.wake = !s.wake,
+        Act::Speak => s.speak = !s.speak,
+        Act::GameHide => s.game_hide = !s.game_hide,
         Act::GeminiKey => {
             let mut r = RECT::default();
             unsafe {
@@ -376,7 +442,7 @@ fn apply(h: HWND, a: Act) {
             let dpi = unsafe { GetDpiForWindow(h) };
             let k = |v: i32| v * dpi as i32 / 96;
             let mid = (r.top + r.bottom) / 2;
-            let rect = RECT { left: r.left + k(24), top: mid - k(22), right: r.right - k(24), bottom: mid + k(22) };
+            let rect = RECT { left: r.left + k(SIDE_W + 28), top: mid - k(22), right: r.right - k(28), bottom: mid + k(22) };
             crate::input::open(crate::input::Purpose::ApiKey, rect, dpi, Some(h));
             return;
         }
@@ -408,7 +474,7 @@ fn apply(h: HWND, a: Act) {
             if let Err(e) = crate::claude::install(!crate::claude::hooks_installed()) {
                 let text: Vec<u16> = e.encode_utf16().chain(Some(0)).collect();
                 unsafe {
-                    MessageBoxW(Some(h), windows::core::PCWSTR(text.as_ptr()), w!("Seritbar"), MB_ICONWARNING);
+                    MessageBoxW(Some(h), windows::core::PCWSTR(text.as_ptr()), w!("Tepe"), MB_ICONWARNING);
                 }
             }
             refresh();
@@ -438,8 +504,7 @@ fn apply(h: HWND, a: Act) {
 }
 
 fn hit(lp: LPARAM) -> Option<Act> {
-    let off = SCROLL.with(|s| s.borrow().0);
-    let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32 + off);
+    let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
     WIN.with(|w| {
         w.borrow().as_ref().and_then(|(_, hits)| {
             hits.iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|h| h.1)
@@ -455,16 +520,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let mut rc = RECT::default();
             let _ = GetClientRect(h, &mut rc);
             let dpi = GetDpiForWindow(h);
-            let full = Canvas::new(1, 1).map_or(rc.bottom, |mut p| paint(&mut p, dpi).0).max(rc.bottom);
-            let off = SCROLL.with(|s| {
-                let mut s = s.borrow_mut();
-                s.1 = full;
-                s.0 = s.0.clamp(0, full - rc.bottom);
-                s.0
-            });
-            if let Some(mut c) = Canvas::new(rc.right, full) {
-                let (_, hits) = paint(&mut c, dpi);
-                c.blit_from(hdc, off, rc.right, rc.bottom);
+            if let Some(mut c) = Canvas::new(rc.right, rc.bottom) {
+                let hits = paint(&mut c, dpi, rc.right, rc.bottom);
+                c.blit_from(hdc, 0, rc.right, rc.bottom);
                 WIN.with(|w| {
                     if let Some(st) = &mut *w.borrow_mut() {
                         st.1 = hits;
@@ -475,12 +533,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
-        WM_MOUSEWHEEL => {
-            let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-            SCROLL.with(|s| s.borrow_mut().0 -= delta * 60 * GetDpiForWindow(h) as i32 / 96 / 120);
-            let _ = InvalidateRect(Some(h), None, false);
-            LRESULT(0)
-        }
         WM_LBUTTONUP => {
             if let Some(a) = hit(lp) {
                 apply(h, a);
@@ -529,9 +581,13 @@ pub fn open() {
         bring_to_front(h);
         return;
     }
+    // TEPE_SETTINGS_PAGE=0..5 opens on a page (screenshots)
+    if let Some(n) = std::env::var("TEPE_SETTINGS_PAGE").ok().and_then(|v| v.parse::<usize>().ok()) {
+        PAGE.with(|p| p.set(n));
+    }
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        let class = w!("SeritbarSettings");
+        let class = w!("TepeSettings");
         let icon_big = crate::tray::make_icon(32).unwrap_or_default();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
@@ -545,38 +601,21 @@ pub fn open() {
 
         let dpi = GetDpiForSystem();
         let s = |v: i32| v * dpi as i32 / 96;
-        let height = {
-            let Some(mut probe) = Canvas::new(1, 1) else { return };
-            paint(&mut probe, dpi).0
-        };
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let mut wa = RECT::default();
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-        let max_h = ((wa.bottom - wa.top) * 88 / 100).max(s(300));
-        SCROLL.with(|sc| *sc.borrow_mut() = (0, height));
-        let mut r = RECT { left: 0, top: 0, right: s(WIDTH), bottom: height.min(max_h) };
+        let mut r = RECT { left: 0, top: 0, right: s(WIDTH), bottom: s(HEIGHT) };
         let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
-        let (ww, wh) = (r.right - r.left, r.bottom - r.top);
-        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-        let Ok(h) = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            class,
-            w!("Seritbar Ayarları"),
-            style,
-            (sw - ww) / 2,
-            (sh - wh) / 2,
-            ww,
-            wh,
-            None,
-            None,
-            Some(inst.into()),
-            None,
-        ) else {
+        let (ww, wh) = (r.right - r.left, (r.bottom - r.top).min(wa.bottom - wa.top));
+        let x = wa.left + (wa.right - wa.left - ww) / 2;
+        let y = wa.top + (wa.bottom - wa.top - wh) / 2;
+        let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Tepe Ayarları"), style, x, y, ww, wh, None, None, Some(inst.into()), None)
+        else {
             return;
         };
         let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const c_void, 4);
-        let caption = COLORREF(BG);
+        let caption = COLORREF(SIDE);
         let _ = DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &caption as *const COLORREF as *const c_void, 4);
         let _ = SendMessageW(h, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon_big.0 as isize)));
         WIN.with(|w| *w.borrow_mut() = Some((h, Vec::new())));
