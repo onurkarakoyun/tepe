@@ -30,11 +30,10 @@ fn where_is(addr: usize) -> Option<String> {
     }
 }
 
-unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
+unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
     const CONTINUE_SEARCH: i32 = 0;
     let rec = &*(*info).ExceptionRecord;
-    // only real crashes, and only the first one
-    if rec.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || WROTE.swap(true, Ordering::SeqCst) {
+    if WROTE.swap(true, Ordering::SeqCst) {
         return CONTINUE_SEARCH;
     }
     let ctx = &*(*info).ContextRecord;
@@ -43,17 +42,30 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
         rec.ExceptionCode,
         where_is(rec.ExceptionAddress as usize).unwrap_or_default()
     );
-    // return addresses on the stack that point into our own exe
+    write_note(&note);
+    // return addresses on the stack that point into our own exe; never read
+    // past the top of this thread's stack
     let me = GetModuleHandleW(None).map(|m| m.0 as usize).unwrap_or(0);
-    let sp = ctx.Rsp as *const usize;
-    for i in 0..1024 {
-        let v = *sp.add(i);
+    let (mut low, mut high) = (0usize, 0usize);
+    windows::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high);
+    let sp = ctx.Rsp as usize;
+    if sp < low || sp >= high {
+        return CONTINUE_SEARCH;
+    }
+    let words = ((high - sp) / 8).min(2048);
+    for i in 0..words {
+        let v = *(sp as *const usize).add(i);
         if let Some(w) = where_is(v) {
             if w.starts_with("tepe") || (me != 0 && v > me && v < me + 0x400000) {
                 note.push_str(&format!("  {w}\n"));
             }
         }
     }
+    write_note(&note);
+    CONTINUE_SEARCH
+}
+
+fn write_note(note: &str) {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
         let dir = std::path::PathBuf::from(dir).join("Tepe");
         let _ = std::fs::create_dir_all(&dir);
@@ -61,13 +73,13 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
             let _ = f.write_all(note.as_bytes());
         }
     }
-    CONTINUE_SEARCH
 }
 
 pub fn install() {
     unsafe {
         // restarted by Windows after a crash (once it has run for a minute)
         let _ = RegisterApplicationRestart(PCWSTR::null(), REGISTER_APPLICATION_RESTART_FLAGS(0));
-        let _ = AddVectoredExceptionHandler(1, Some(on_exception));
+        // only exceptions nobody handles: those are the real crashes
+        SetUnhandledExceptionFilter(Some(on_exception));
     }
 }

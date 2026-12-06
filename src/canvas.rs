@@ -305,6 +305,9 @@ impl Canvas {
 
     /// Height that word-wrapped text needs at width `w`.
     pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {
+        if s.is_empty() {
+            return 0;
+        }
         let mut t = utf16_capped(s);
         let mut r = RECT { left: 0, top: 0, right: w, bottom: 0 };
         unsafe {
@@ -364,6 +367,10 @@ impl Canvas {
     }
 
     pub fn measure(&self, s: &str, f: &Font) -> i32 {
+        // DrawText crashes on an empty buffer
+        if s.is_empty() {
+            return 0;
+        }
         let mut t = utf16_capped(s);
         let mut r = RECT::default();
         unsafe {

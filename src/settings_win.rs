@@ -151,6 +151,7 @@ impl Painter<'_> {
             Ctrl::Seg(ref l, ..) => self.s(if l.len() > 2 { 300 } else { 230 }),
             Ctrl::Button(..) => self.s(150),
             Ctrl::Toggle(..) => self.s(124),
+            Ctrl::Info(ref t, _) if t.is_empty() => 0,
             Ctrl::Info(ref t, _) => self.c.measure(t, &self.f_label) + self.s(16),
         };
         let label_w = right - lx - ctrl_w;
@@ -368,6 +369,11 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 "Google Takvim'de adres nerede?",
                 Some("Ayarlar › takvimin adı › \"iCal biçimindeki gizli adres\""),
                 Ctrl::Button("Tarayıcıda aç", Act::CalendarHelp),
+            ));
+            rows.push(row(
+                "Samsung telefon",
+                Some("Samsung Takvim'de etkinlikleri Google hesabındaki takvime kaydet"),
+                Ctrl::Info(String::new(), WHITE),
             ));
             rows.push(row("iPhone (iCloud)", Some("Takvim › takvimi paylaş › Herkese açık takvim › bağlantıyı kopyala"), Ctrl::Info(String::new(), WHITE)));
             p.card(&mut y, rows);
