@@ -1,0 +1,393 @@
+//! Tiny software renderer on a premultiplied BGRA DIB: anti-aliased rounded
+//! rectangles, soft shadows, bilinear images, and GDI text via a coverage mask.
+
+use std::ffi::c_void;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, UpdateLayeredWindow, HICON, ICONINFO, ULW_ALPHA};
+
+use crate::state::Cover;
+
+pub struct Font(pub HFONT);
+
+impl Font {
+    pub fn new(px: i32, weight: i32, face: PCWSTR) -> Font {
+        Font(unsafe {
+            CreateFontW(
+                -px.max(1),
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY,
+                0,
+                face,
+            )
+        })
+    }
+}
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.0.into());
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+pub struct Canvas {
+    pub w: i32,
+    pub h: i32,
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+    mdc: HDC,
+    mbmp: HBITMAP,
+    mold: HGDIOBJ,
+    mbits: *mut u32,
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            SelectObject(self.mdc, self.mold);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteObject(self.mbmp.into());
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteDC(self.mdc);
+        }
+    }
+}
+
+/// Straight color `c` (0xRRGGBB) at alpha `a` over a premultiplied pixel.
+#[inline]
+fn over(d: &mut u32, c: u32, a: f32) {
+    if a <= 0.002 {
+        return;
+    }
+    let a8 = (a.min(1.0) * 255.0 + 0.5) as u32;
+    let inv = 255 - a8;
+    let dv = *d;
+    let ch = |s: u32, sh: u32| (s * a8 + ((dv >> sh) & 255) * inv + 127) / 255;
+    *d = (ch(255, 24) << 24) | (ch((c >> 16) & 255, 16) << 16) | (ch((c >> 8) & 255, 8) << 8) | ch(c & 255, 0);
+}
+
+/// Signed distance from a point to a rounded rectangle (negative inside).
+#[inline]
+fn rr_dist(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (px - (x + w / 2.0)).abs() - (w / 2.0 - r);
+    let qy = (py - (y + h / 2.0)).abs() - (h / 2.0 - r);
+    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+pub fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| {
+        let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
+        ((x + (y - x) * t) as u32) << s
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+impl Canvas {
+    pub fn new(w: i32, h: i32) -> Option<Canvas> {
+        let (w, h) = (w.max(1), h.max(1));
+        unsafe {
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let dc = CreateCompatibleDC(None);
+            let mdc = CreateCompatibleDC(None);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let mut mbits: *mut c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let mbmp = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut mbits, None, 0).ok()?;
+            let old = SelectObject(dc, bmp.into());
+            let mold = SelectObject(mdc, mbmp.into());
+            SetBkMode(mdc, TRANSPARENT);
+            SetTextColor(mdc, COLORREF(0xFFFFFF));
+            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _ })
+        }
+    }
+
+    fn px(&mut self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize) }
+    }
+
+    fn mask(&mut self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.mbits, (self.w * self.h) as usize) }
+    }
+
+    pub fn clear(&mut self, v: u32) {
+        self.px().fill(v);
+    }
+
+    fn bounds(&self, x: f32, y: f32, w: f32, h: f32, grow: f32) -> (i32, i32, i32, i32) {
+        (
+            ((x - grow).floor() as i32).max(0),
+            ((y - grow).floor() as i32).max(0),
+            ((x + w + grow).ceil() as i32 + 1).min(self.w),
+            ((y + h + grow).ceil() as i32 + 1).min(self.h),
+        )
+    }
+
+    /// Calls `f(pixel, distance)` for every pixel near the rounded rect.
+    fn each(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, grow: f32, mut f: impl FnMut(&mut u32, f32, i32, i32)) {
+        let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+        let (x0, y0, x1, y1) = self.bounds(x, y, w, h, grow);
+        let cw = self.w;
+        let px = self.px();
+        for py in y0..y1 {
+            for qx in x0..x1 {
+                let d = rr_dist(qx as f32 + 0.5, py as f32 + 0.5, x, y, w, h, r);
+                f(&mut px[(py * cw + qx) as usize], d, qx, py);
+            }
+        }
+    }
+
+    pub fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, a: f32) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.each(x, y, w, h, r, 1.0, |p, d, _, _| over(p, c, a * (0.5 - d).clamp(0.0, 1.0)));
+    }
+
+    /// Diagonal gradient from `c1` (top-left) to `c2` (bottom-right).
+    pub fn fill_rrect_grad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
+        self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
+            let t = (((qx as f32 - x) / w + (qy as f32 - y) / h) / 2.0).clamp(0.0, 1.0);
+            over(p, lerp_color(c1, c2, t), a * (0.5 - d).clamp(0.0, 1.0));
+        });
+    }
+
+    pub fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: u32, a: f32) {
+        self.each(x, y, w, h, r, 1.0, |p, d, _, _| {
+            let cov = (0.5 - d).clamp(0.0, 1.0) - (0.5 - (d + t)).clamp(0.0, 1.0);
+            over(p, c, a * cov);
+        });
+    }
+
+    pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, a: f32) {
+        self.glow(x, y, w, h, r, blur, 0, a);
+    }
+
+    /// Soft halo of color `c` that fades out over `blur` pixels.
+    pub fn glow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, c: u32, a: f32) {
+        self.each(x, y, w, h, r, blur, |p, d, _, _| {
+            let k = if d <= 0.0 { 1.0 } else { (1.0 - d / blur).max(0.0).powi(2) };
+            over(p, c, a * k);
+        });
+    }
+
+    /// Square image `img` scaled into an `s`×`s` rounded square at (x, y).
+    pub fn image(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32) {
+        let n = img.n;
+        let nf = n as f32;
+        let scale = nf / s;
+        // supersample when shrinking a lot, so the art stays smooth
+        let ss: &[(f32, f32)] = if scale > 2.0 {
+            &[(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+        } else {
+            &[(0.0, 0.0)]
+        };
+        let sample = |u: f32, v: f32| -> [f32; 4] {
+            let u = u.clamp(0.0, nf - 1.0);
+            let v = v.clamp(0.0, nf - 1.0);
+            let (iu, iv) = (u as usize, v as usize);
+            let (iu1, iv1) = ((iu + 1).min(n - 1), (iv + 1).min(n - 1));
+            let (fu, fv) = (u - iu as f32, v - iv as f32);
+            let get = |i: usize, j: usize| img.px[j * n + i];
+            let mut out = [0f32; 4];
+            for (k, sh) in [24u32, 16, 8, 0].iter().enumerate() {
+                let c = |p: u32| ((p >> sh) & 255) as f32;
+                let top = c(get(iu, iv)) * (1.0 - fu) + c(get(iu1, iv)) * fu;
+                let bot = c(get(iu, iv1)) * (1.0 - fu) + c(get(iu1, iv1)) * fu;
+                out[k] = top * (1.0 - fv) + bot * fv;
+            }
+            out
+        };
+        self.each(x, y, s, s, r, 1.0, |p, d, qx, qy| {
+            let cov = a * (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                return;
+            }
+            let mut acc = [0f32; 4];
+            for (ox, oy) in ss {
+                let u = (qx as f32 + 0.5 + ox - x) * scale - 0.5;
+                let v = (qy as f32 + 0.5 + oy - y) * scale - 0.5;
+                let s4 = sample(u, v);
+                for k in 0..4 {
+                    acc[k] += s4[k] / ss.len() as f32;
+                }
+            }
+            let inv = 1.0 - acc[0] / 255.0 * cov;
+            let dv = *p;
+            let ch = |s: f32, sh: u32| ((s * cov + ((dv >> sh) & 255) as f32 * inv).round() as u32).min(255);
+            *p = (ch(acc[0], 24) << 24) | (ch(acc[1], 16) << 16) | (ch(acc[2], 8) << 8) | ch(acc[3], 0);
+        });
+    }
+
+    pub fn measure(&self, s: &str, f: &Font) -> i32 {
+        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut r = RECT::default();
+        unsafe {
+            SelectObject(self.mdc, f.0.into());
+            DrawTextW(self.mdc, &mut t, &mut r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        r.right - r.left
+    }
+
+    /// Single-line text, vertically centered in the box, ellipsized if too long.
+    pub fn text(&mut self, x: i32, y: i32, w: i32, h: i32, s: &str, f: &Font, c: u32, a: f32, align: Align) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if x1 <= x0 || y1 <= y0 || a <= 0.0 || s.is_empty() {
+            return;
+        }
+        let cw = self.w;
+        {
+            let m = self.mask();
+            for row in y0..y1 {
+                m[(row * cw + x0) as usize..(row * cw + x1) as usize].fill(0);
+            }
+        }
+        let flag = match align {
+            Align::Left => DT_LEFT,
+            Align::Center => DT_CENTER,
+            Align::Right => DT_RIGHT,
+        };
+        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        unsafe {
+            SelectObject(self.mdc, f.0.into());
+            let _ = GdiFlush();
+            DrawTextW(self.mdc, &mut t, &mut r, flag | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+            let _ = GdiFlush();
+        }
+        let (mbits, bits) = (self.mbits, self.bits);
+        for row in y0..y1 {
+            for col in x0..x1 {
+                let i = (row * cw + col) as usize;
+                let m = unsafe { *mbits.add(i) };
+                let cov = (m & 255).max((m >> 8) & 255).max((m >> 16) & 255);
+                if cov > 0 {
+                    over(unsafe { &mut *bits.add(i) }, c, a * cov as f32 / 255.0);
+                }
+            }
+        }
+    }
+
+    /// Text placed at `tx` (may start left of the box), visible only inside the
+    /// box, with soft `fade`-wide edges. Used for scrolling titles.
+    pub fn text_clip(&mut self, x: i32, y: i32, w: i32, h: i32, tx: i32, tw: i32, s: &str, f: &Font, c: u32, a: f32, fade: i32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if x1 <= x0 || y1 <= y0 || a <= 0.0 || s.is_empty() {
+            return;
+        }
+        let cw = self.w;
+        // clear wherever DrawText may touch, so stale glyphs never leak in
+        let (cx0, cx1) = (tx.max(0).min(x0), (tx + tw).min(self.w).max(x1));
+        {
+            let m = self.mask();
+            for row in y0..y1 {
+                m[(row * cw + cx0) as usize..(row * cw + cx1) as usize].fill(0);
+            }
+        }
+        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut r = RECT { left: tx, top: y, right: tx + tw, bottom: y + h };
+        unsafe {
+            SelectObject(self.mdc, f.0.into());
+            let _ = GdiFlush();
+            DrawTextW(self.mdc, &mut t, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            let _ = GdiFlush();
+        }
+        let (mbits, bits) = (self.mbits, self.bits);
+        let fade = fade.max(1) as f32;
+        for col in x0..x1 {
+            let left = if tx < x { (col - x) as f32 / fade } else { 1.0 };
+            let edge = left.min((x + w - 1 - col) as f32 / fade).clamp(0.0, 1.0);
+            if edge <= 0.0 {
+                continue;
+            }
+            for row in y0..y1 {
+                let i = (row * cw + col) as usize;
+                let m = unsafe { *mbits.add(i) };
+                let cov = (m & 255).max((m >> 8) & 255).max((m >> 16) & 255);
+                if cov > 0 {
+                    over(unsafe { &mut *bits.add(i) }, c, a * edge * cov as f32 / 255.0);
+                }
+            }
+        }
+    }
+
+    pub fn present(&self, hwnd: HWND, x: i32, y: i32) {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&POINT { x, y }),
+                Some(&SIZE { cx: self.w, cy: self.h }),
+                Some(self.dc),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
+
+    pub fn blit(&self, hdc: HDC) {
+        unsafe {
+            let _ = BitBlt(hdc, 0, 0, self.w, self.h, Some(self.dc), 0, 0, SRCCOPY);
+        }
+    }
+
+    pub fn into_icon(self) -> Option<HICON> {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let mask = CreateBitmap(self.w, self.h, 1, 1, None);
+            let ii = ICONINFO {
+                fIcon: true.into(),
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: mask,
+                hbmColor: self.bmp,
+            };
+            let icon = CreateIconIndirect(&ii).ok();
+            let _ = DeleteObject(mask.into());
+            icon
+        }
+    }
+}

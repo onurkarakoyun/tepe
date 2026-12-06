@@ -1,0 +1,215 @@
+//! State shared between threads, settings stored in HKCU, and small helpers.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+use crate::battery::Battery;
+use crate::media::Cmd;
+
+pub const WM_APP_UPDATE: u32 = WM_APP + 1;
+pub const WM_APP_TRAY: u32 = WM_APP + 2;
+pub const WM_APP_OPEN: u32 = WM_APP + 3;
+
+/// Square album art, premultiplied BGRA, `n`×`n`.
+pub struct Cover {
+    pub n: usize,
+    pub px: Vec<u32>,
+    pub accent: u32,
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Media {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// timeline in 100 ns ticks; `updated` is a FILETIME (0 = unknown)
+    pub pos: i64,
+    pub end: i64,
+    pub updated: i64,
+}
+
+pub struct State {
+    pub media: Option<Media>,
+    pub cover: Option<Arc<Cover>>,
+    pub batteries: Vec<Battery>,
+}
+
+pub static STATE: Mutex<State> = Mutex::new(State { media: None, cover: None, batteries: Vec::new() });
+pub static OVERLAY: AtomicIsize = AtomicIsize::new(0);
+pub static MEDIA_TX: OnceLock<Sender<Cmd>> = OnceLock::new();
+pub static BATT_TX: OnceLock<Sender<()>> = OnceLock::new();
+
+pub fn overlay() -> HWND {
+    HWND(OVERLAY.load(Ordering::Relaxed) as *mut c_void)
+}
+
+pub fn post(msg: u32) {
+    let h = overlay();
+    if !h.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+pub fn set_media(m: Option<Media>) {
+    let mut s = STATE.lock().unwrap();
+    if s.media != m {
+        s.media = m;
+        drop(s);
+        post(WM_APP_UPDATE);
+    }
+}
+
+pub fn set_cover(c: Option<Arc<Cover>>) {
+    STATE.lock().unwrap().cover = c;
+    post(WM_APP_UPDATE);
+}
+
+pub fn set_batteries(b: Vec<Battery>) {
+    let mut s = STATE.lock().unwrap();
+    if s.batteries != b {
+        s.batteries = b;
+        drop(s);
+        post(WM_APP_UPDATE);
+    }
+}
+
+pub fn media_cmd(c: Cmd) {
+    if let Some(tx) = MEDIA_TX.get() {
+        let _ = tx.send(c);
+    }
+}
+
+pub fn refresh_batteries() {
+    if let Some(tx) = BATT_TX.get() {
+        let _ = tx.send(());
+    }
+}
+
+// ---- registry ---------------------------------------------------------------
+
+const KEY: PCWSTR = w!("Software\\Seritbar");
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+pub fn reg_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+    let mut v = 0u32;
+    let mut size = 4u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut c_void),
+            Some(&mut size),
+        )
+    };
+    (r == ERROR_SUCCESS).then_some(v)
+}
+
+pub fn set_reg_dword(key: PCWSTR, name: PCWSTR, v: u32) {
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_DWORD.0, Some(&v as *const u32 as *const c_void), 4);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Settings {
+    /// true: island at the top of the screen; false: strip on the taskbar
+    pub top: bool,
+    /// taskbar strip next to the clock (true) or at the taskbar's left end
+    pub bottom_right: bool,
+    pub cover: bool,
+    pub batteries: bool,
+    /// island grows on hover to show controls and progress
+    pub expand: bool,
+    pub low_alert: bool,
+    /// notify when Claude Code finishes or asks for permission
+    pub claude_alert: bool,
+}
+
+pub fn settings() -> Settings {
+    let g = |n: PCWSTR, d: bool| reg_dword(KEY, n).map(|v| v != 0).unwrap_or(d);
+    Settings {
+        top: g(w!("Top"), false),
+        bottom_right: g(w!("Position"), true),
+        cover: g(w!("Cover"), true),
+        batteries: g(w!("Batteries"), true),
+        expand: g(w!("Expand"), true),
+        low_alert: g(w!("LowAlert"), true),
+        claude_alert: g(w!("ClaudeAlert"), true),
+    }
+}
+
+pub fn save(s: &Settings) {
+    for (n, v) in [
+        (w!("Top"), s.top),
+        (w!("Position"), s.bottom_right),
+        (w!("Cover"), s.cover),
+        (w!("Batteries"), s.batteries),
+        (w!("Expand"), s.expand),
+        (w!("LowAlert"), s.low_alert),
+        (w!("ClaudeAlert"), s.claude_alert),
+    ] {
+        set_reg_dword(KEY, n, v as u32);
+    }
+}
+
+/// True only the first time the app runs (then remembered).
+pub fn first_run() -> bool {
+    let first = reg_dword(KEY, w!("Configured")).is_none();
+    if first {
+        set_reg_dword(KEY, w!("Configured"), 1);
+    }
+    first
+}
+
+pub fn light_taskbar() -> bool {
+    reg_dword(
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+        w!("SystemUsesLightTheme"),
+    ) == Some(1)
+}
+
+/// Windows accent color, lightened for use on dark surfaces (0xRRGGBB).
+pub fn accent() -> u32 {
+    let v = reg_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor")).unwrap_or(0xFFD47800);
+    let rgb = ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF);
+    crate::canvas::lerp_color(rgb, 0xFFFFFF, 0.35)
+}
+
+pub fn autostart_enabled() -> bool {
+    let mut size = 0u32;
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Seritbar"), RRF_RT_REG_SZ, None, None, Some(&mut size))
+            == ERROR_SUCCESS
+    }
+}
+
+pub fn set_autostart(on: bool) {
+    unsafe {
+        if on {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let v: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(Some(0)).collect();
+            let _ = RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                w!("Seritbar"),
+                REG_SZ.0,
+                Some(v.as_ptr() as *const c_void),
+                (v.len() * 2) as u32,
+            );
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Seritbar"));
+        }
+    }
+}
