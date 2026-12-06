@@ -991,9 +991,6 @@ fn render_island(h: HWND, e: &Env) -> bool {
     c.fill_rrect_grad(px, -pr, pw, ph + pr, pr, c1, c2, alpha);
     c.ear(px, er, true, lerp_color(c1, c2, 0.08), alpha);
     c.ear(px + pw, er, false, lerp_color(c1, c2, 0.45), alpha);
-    if t > 0.0 {
-        c.stroke_rrect(px, -pr, pw, ph + pr, pr, 1.0, WHITE, 0.07 * t);
-    }
     if let Some(rc) = rim {
         c.fill_rrect(px + pr, ph - sf(1.5), pw - pr * 2.0, sf(1.5), 0.0, rc, 0.8);
     }
@@ -2189,6 +2186,7 @@ fn anim_step(h: HWND) {
                 }
             } else {
                 let _ = KillTimer(Some(h), T_PROGRESS);
+                input::close();
                 UI.with(|u| u.borrow_mut().gem_scroll = 0);
                 render_island_frame();
             }
@@ -2209,6 +2207,7 @@ fn on_click(h: HWND, lp: LPARAM) {
     match hit {
         Some(Hit::Media(cmd)) => state::media_cmd(cmd),
         Some(Hit::Tab(tab)) => {
+            input::close();
             UI.with(|u| {
                 let mut u = u.borrow_mut();
                 u.tab = tab;
@@ -2301,7 +2300,8 @@ fn on_wheel(h: HWND, wp: WPARAM) {
             u.gem_scroll = (u.gem_scroll + step).clamp(0, u.gem_max);
         });
         render_island_frame();
-    } else {
+    } else if h != state::island() || UI.with(|u| u.borrow().t) <= 0.0 {
+        // only the closed island and the strip skip tracks; open tabs never do
         state::media_cmd(if delta < 0 { Cmd::Next } else { Cmd::Prev });
     }
 }
