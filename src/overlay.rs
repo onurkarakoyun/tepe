@@ -2589,6 +2589,10 @@ pub fn run() {
         crate::crash::install();
         state::migrate();
         claude::refresh_hook_path();
+        // the exe may have moved: keep the start-with-Windows entry pointing at it
+        if state::autostart_enabled() {
+            state::set_autostart(true);
+        }
 
         let inst = GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSW {
