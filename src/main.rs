@@ -2,6 +2,7 @@
 
 mod battery;
 mod canvas;
+mod extras;
 mod claude;
 mod gemini;
 mod hid;

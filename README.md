@@ -4,7 +4,7 @@ Windows için ekranın tepesinde duran küçük bir kişisel asistan: **Nova**. 
 
 - **Ada:** ekranın üst kenarına yapışık çentik. İçinde Nova'nın iki parlayan gözü var; müzikte sallanır, Claude çalışırken etrafa bakınır, izin beklerken irileşir, iş bitince güler, dinlerken gözleri sesle büyür, uzun süre bir şey olmazsa uyur.
   - Üzerine gelince açılır: üstte tarih ve saat, solda Nova ve sekmeye göre büyük bir değer, altta simgeli sekme çubuğu (mikrofon, sekmeler, ayarlar dişlisi).
-  - Sekmeler: **Genel**, **Müzik** (kapak, kontroller, zamanlı şarkı sözleri), **Claude** (istek, son adımlar, OKU / DÜZENLE / TEST / BİTTİ), **Nova** (Gemini sohbeti), **Sistem** (CPU, GPU, VRAM, RAM, C: diski, ağ), **Cihazlar**.
+  - Sekmeler: **Genel**, **Müzik** (kapak, kontroller, zamanlı şarkı sözleri), **Claude** (istek, son adımlar, OKU / DÜZENLE / TEST / BİTTİ), **Nova** (Gemini sohbeti), **Sayaç** (5/15/25/50 dk odak zamanlayıcı), **Takvim** (telefondaki takvim, gizli iCal adresiyle), **Pano** (kopyalananlar; yalnız bellekte, şifre yöneticilerininki alınmaz), **Notlar**, **Sistem** (CPU, GPU, VRAM, RAM, C: diski, ağ), **Cihazlar**.
   - Küçükken tıklamalar arkasına geçer (tarayıcı sekmesi açmak gibi); fare üzerinde kısa bir an durunca açılır.
 - **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri. "İkisi birden" modunda şarkı adı adada tekrar yazılmaz.
 - **Nova (Gemini):** kendi ücretsiz API anahtarınla.
@@ -12,7 +12,7 @@ Windows için ekranın tepesinde duran küçük bir kişisel asistan: **Nova**. 
   - İstenirse "Nova" diye seslenince dinlemeye başlar (Ayarlar › Asistan; varsayılan kapalı). Uyandırma sözcüğü cihazdaki Windows konuşma tanıyıcısıyla tanınır; soru, kayıt olarak Gemini'ye gider, cevap Türkçe sesle okunur.
   - Anahtar HKCU'da DPAPI ile şifreli saklanır. Model meşgulse sıradaki modele geçer.
 - **Oyun modu:** tam ekran oyun ya da video açıkken (Valorant, CS2, Fortnite ve diğerleri) iki pencere de gizlenir, zamanlayıcılar, pil okuma, sistem ölçümü ve uyandırma sözcüğü durur.
-- **Kablosuz cihaz pilleri:** Razer DeathAdder V3 Pro, SteelSeries Apex Pro Mini Wireless, HyperX Cloud III Wireless (USB alıcı üzerinden).
+- **Kablosuz cihaz pilleri:** Razer DeathAdder V3 Pro, SteelSeries Apex Pro Mini Wireless, HyperX Cloud III Wireless (USB alıcı üzerinden) ve bağlı tüm Bluetooth cihazları (Xbox kolu, kulaklıklar, BLE mouse; Windows'un okuduğu pil değeri).
 - **Şarkı sözleri:** lrclib.net'ten (anahtarsız); yalnız şarkı adı, sanatçı ve süre gönderilir.
 - **Claude Code durumu:** hook'lar üzerinden hangi oturumun çalıştığını, izin beklediğini ya da bitirdiğini gösterir.
 - Yatay ayarlar penceresi (kenar çubuğunda sayfalar), tepsi simgesi, düşük pil bildirimi, Windows ile başlatma.
@@ -35,7 +35,7 @@ Ayarlar › Claude Code › **Claude Code'a bağla**, `~/.claude/settings.json` 
 
 ## Hata ayıklama
 
-- `TEPE_PREVIEW=home|music|claude|gemini|system|devices`: ada açık halde başlar (ekran görüntüsü için).
+- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|system|devices`: ada açık halde başlar (ekran görüntüsü için).
 - `TEPE_ASK="soru"`: açılışta Nova'ya yazılı bir soru gönderir.
 - `TEPE_SETTINGS_PAGE=0..5`: ayarlar penceresi o sayfada açılır.
 - `TEPE_HOOK_LOG=<dosya>`: hook sürecinin aldığı ve gönderdiği veriyi dosyaya yazar.

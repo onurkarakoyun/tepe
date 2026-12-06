@@ -1,9 +1,15 @@
-//! Battery readers for 2.4 GHz dongle devices, polled on a background thread.
+//! Battery readers for 2.4 GHz dongle devices and Bluetooth devices, polled
+//! on a background thread.
 
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+use windows::core::{w, GUID};
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::Properties::DEVPROPTYPE;
+use windows::Win32::Foundation::DEVPROPKEY;
 
 use crate::hid;
 
@@ -12,12 +18,14 @@ pub enum Kind {
     Mouse,
     Keyboard,
     Headset,
+    Gamepad,
+    Other,
 }
 
 #[derive(Clone, PartialEq)]
 pub struct Battery {
     pub kind: Kind,
-    pub name: &'static str,
+    pub name: String,
     /// None: the receiver is plugged in but the device is off or asleep.
     pub level: Option<u8>,
     pub charging: bool,
@@ -36,10 +44,11 @@ pub fn spawn() -> Sender<()> {
                 _ => {}
             }
         }
-        let list: Vec<Battery> = [razer_deathadder_v3_pro(), steelseries_apex_pro_mini(), hyperx_cloud_iii()]
+        let mut list: Vec<Battery> = [razer_deathadder_v3_pro(), steelseries_apex_pro_mini(), hyperx_cloud_iii()]
             .into_iter()
             .flatten()
             .collect();
+        list.extend(bluetooth());
         crate::state::set_batteries(list);
         match rx.recv_timeout(POLL) {
             Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -61,7 +70,7 @@ fn razer_deathadder_v3_pro() -> Option<Battery> {
         }
         let level = razer_cmd(&d, 0x80).map(|v| ((v as u32 * 100 + 127) / 255).min(100) as u8);
         let charging = level.is_some() && razer_cmd(&d, 0x84).is_some_and(|v| v != 0);
-        return Some(Battery { kind: Kind::Mouse, name: "Razer DeathAdder V3 Pro", level, charging });
+        return Some(Battery { kind: Kind::Mouse, name: "Razer DeathAdder V3 Pro".into(), level, charging });
     }
     None
 }
@@ -119,14 +128,14 @@ fn steelseries_apex_pro_mini() -> Option<Battery> {
                 let level = (code - 1) * 5;
                 let charging = buf[2] & 0x80 != 0;
                 *LAST_KB.lock().unwrap() = Some((level, charging, Instant::now()));
-                return Some(Battery { kind: Kind::Keyboard, name, level: Some(level), charging });
+                return Some(Battery { kind: Kind::Keyboard, name: name.into(), level: Some(level), charging });
             }
         }
     }
     // the report holds other data after some events; keep the last good value
     let last = *LAST_KB.lock().unwrap();
     let recent = last.filter(|l| l.2.elapsed() < Duration::from_secs(3600));
-    Some(Battery { kind: Kind::Keyboard, name, level: recent.map(|l| l.0), charging: recent.is_some_and(|l| l.1) })
+    Some(Battery { kind: Kind::Keyboard, name: name.into(), level: recent.map(|l| l.0), charging: recent.is_some_and(|l| l.1) })
 }
 
 // ---- HyperX Cloud III Wireless, receiver 03F0:05B7 --------------------------
@@ -143,7 +152,7 @@ fn hyperx_cloud_iii() -> Option<Battery> {
             continue;
         }
         let Some(d) = hid::open(&path, true, true) else {
-            return Some(Battery { kind: Kind::Headset, name, level: None, charging: false });
+            return Some(Battery { kind: Kind::Headset, name: name.into(), level: None, charging: false });
         };
         let mut out = vec![0u8; c.output_len as usize];
         out[0] = 0x66;
@@ -152,7 +161,85 @@ fn hyperx_cloud_iii() -> Option<Battery> {
             b.len() > 4 && b[0] == 0x66 && b[1] == 0x89
         });
         let level = resp.map(|b| b[4]).filter(|&v| (1..=100).contains(&v));
-        return Some(Battery { kind: Kind::Headset, name, level, charging: false });
+        return Some(Battery { kind: Kind::Headset, name: name.into(), level, charging: false });
     }
     None
+}
+
+// ---- Bluetooth --------------------------------------------------------------
+// Windows reads the battery of Bluetooth devices itself (GATT battery service,
+// hands-free profile) and keeps it as a device property, the same value the
+// Settings app shows. Covers Xbox controllers, earbuds, BLE mice and so on.
+
+const BT_BATTERY: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5), pid: 2 };
+const IS_CONNECTED: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x83DA6326_97A6_4088_9453_A1923F573B29), pid: 15 };
+const FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0xA45C254E_DF1C_4EFD_8020_67D146A850E0), pid: 14 };
+
+fn prop(set: HDEVINFO, d: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<Vec<u8>> {
+    unsafe {
+        let mut ty = DEVPROPTYPE::default();
+        let mut buf = vec![0u8; 512];
+        let mut need = 0u32;
+        SetupDiGetDevicePropertyW(set, d, key, &mut ty, Some(&mut buf), Some(&mut need), 0).ok()?;
+        buf.truncate(need as usize);
+        Some(buf)
+    }
+}
+
+fn kind_of(name: &str) -> Kind {
+    let n = name.to_lowercase();
+    if ["xbox", "controller", "gamepad", "dualsense", "dualshock", "joy-con"].iter().any(|k| n.contains(k)) {
+        Kind::Gamepad
+    } else if n.contains("mouse") || n.contains("mx ") {
+        Kind::Mouse
+    } else if n.contains("keyboard") || n.contains("keys") {
+        Kind::Keyboard
+    } else if ["bud", "head", "ear", "pods", "hands-free", "audio", "speaker", "wh-", "wf-"].iter().any(|k| n.contains(k)) {
+        Kind::Headset
+    } else {
+        Kind::Other
+    }
+}
+
+/// "Redmi Buds 5 Pro Hands-Free AG" → "Redmi Buds 5 Pro"
+fn clean_name(n: &str) -> String {
+    let mut s = n.trim().to_string();
+    for suffix in [" Hands-Free AG", " Hands-Free", " Stereo", " Avrcp Transport", " LE"] {
+        if let Some(t) = s.strip_suffix(suffix) {
+            s = t.to_string();
+        }
+    }
+    s
+}
+
+fn bluetooth() -> Vec<Battery> {
+    let mut out: Vec<Battery> = Vec::new();
+    for en in [w!("BTHLE"), w!("BTHENUM")] {
+        unsafe {
+            let Ok(set) = SetupDiGetClassDevsW(None, en, None, DIGCF_ALLCLASSES | DIGCF_PRESENT) else { continue };
+            let mut i = 0;
+            loop {
+                let mut d = SP_DEVINFO_DATA { cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+                if SetupDiEnumDeviceInfo(set, i, &mut d).is_err() {
+                    break;
+                }
+                i += 1;
+                let Some(b) = prop(set, &d, &BT_BATTERY) else { continue };
+                // paired but away: no battery to show
+                if !prop(set, &d, &IS_CONNECTED).is_some_and(|v| v.first().is_some_and(|&x| x != 0)) {
+                    continue;
+                }
+                let Some(nm) = prop(set, &d, &FRIENDLY_NAME) else { continue };
+                let wide: Vec<u16> = nm.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                let name = clean_name(&String::from_utf16_lossy(&wide));
+                if name.is_empty() || out.iter().any(|o| o.name == name) {
+                    continue;
+                }
+                let level = b.first().copied().filter(|&l| l <= 100);
+                out.push(Battery { kind: kind_of(&name), name, level, charging: false });
+            }
+            let _ = SetupDiDestroyDeviceInfoList(set);
+        }
+    }
+    out
 }

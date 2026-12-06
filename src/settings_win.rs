@@ -25,6 +25,9 @@ enum Act {
     GeminiKey,
     GeminiGet,
     GeminiRemove,
+    Calendar,
+    CalendarRemove,
+    CalendarHelp,
     Wake,
     Speak,
     GameHide,
@@ -55,10 +58,11 @@ const HEIGHT: i32 = 560;
 const SIDE_W: i32 = 220;
 
 /// (icon, title, subtitle)
-const PAGES: [(&str, &str, &str); 6] = [
+const PAGES: [(&str, &str, &str); 7] = [
     ("\u{E790}", "Görünüm", "Tepe nerede ve nasıl görünsün"),
     ("\u{E8D6}", "İçerik", "Kapak, sözler ve pil bilgileri"),
     ("\u{E99A}", "Asistan", "Nova: Gemini ile çalışan sesli asistan"),
+    ("\u{E787}", "Takvim", "Telefonundaki takvimi adada gör"),
     ("\u{E943}", "Claude Code", "Claude'un ne yaptığını adada gör"),
     ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
     ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
@@ -350,6 +354,24 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 row("Düşük pil bildirimi", Some("%15'in altına inince bir kez uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
             ],
         ),
+        3 => {
+            let has = crate::extras::has_calendar();
+            let mut rows = vec![row(
+                if has { "Takvim bağlı" } else { "Telefondaki takvim" },
+                Some("Gizli iCal adresi şifreli saklanır; 15 dakikada bir güncellenir"),
+                Ctrl::Button(if has { "Değiştir" } else { "Bağlantı ekle" }, Act::Calendar),
+            )];
+            if has {
+                rows.push(row("Takvim bağlantısını kaldır", None, Ctrl::Button("Kaldır", Act::CalendarRemove)));
+            }
+            rows.push(row(
+                "Google Takvim'de adres nerede?",
+                Some("Ayarlar › takvimin adı › \"iCal biçimindeki gizli adres\""),
+                Ctrl::Button("Tarayıcıda aç", Act::CalendarHelp),
+            ));
+            rows.push(row("iPhone (iCloud)", Some("Takvim › takvimi paylaş › Herkese açık takvim › bağlantıyı kopyala"), Ctrl::Info(String::new(), WHITE)));
+            p.card(&mut y, rows);
+        }
         2 => {
             let has = crate::gemini::has_key();
             let mut rows = vec![row(
@@ -373,7 +395,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             rows.push(row("Kısayollar", Some("Yazarak sor · sesle sor"), Ctrl::Info("Ctrl+Alt+G  ·  Ctrl+Alt+Space".into(), WHITE)));
             p.card(&mut y, rows);
         }
-        3 => p.card(
+        4 => p.card(
             &mut y,
             vec![
                 row(
@@ -384,7 +406,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 row("Claude bildirimleri", Some("Bitince ya da izin isteyince haber verir"), Ctrl::Toggle(set.claude_alert, Act::ClaudeAlert)),
             ],
         ),
-        4 => {
+        5 => {
             let batts = state::STATE.lock().unwrap().batteries.clone();
             let rows: Vec<Row> = if batts.is_empty() {
                 vec![row("Bağlı kablosuz cihaz bulunamadı", None, Ctrl::Info(String::new(), WHITE))]
@@ -452,6 +474,36 @@ fn apply(h: HWND, a: Act) {
                     Some(h),
                     w!("open"),
                     w!("https://aistudio.google.com/apikey"),
+                    windows::core::PCWSTR::null(),
+                    windows::core::PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+            return;
+        }
+        Act::Calendar => {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(h, &mut r);
+            }
+            let dpi = unsafe { GetDpiForWindow(h) };
+            let k = |v: i32| v * dpi as i32 / 96;
+            let mid = (r.top + r.bottom) / 2;
+            let rect = RECT { left: r.left + k(SIDE_W + 28), top: mid - k(22), right: r.right - k(28), bottom: mid + k(22) };
+            crate::input::open(crate::input::Purpose::Calendar, rect, dpi, Some(h));
+            return;
+        }
+        Act::CalendarRemove => {
+            crate::extras::set_calendar_url("");
+            refresh();
+            return;
+        }
+        Act::CalendarHelp => {
+            unsafe {
+                windows::Win32::UI::Shell::ShellExecuteW(
+                    Some(h),
+                    w!("open"),
+                    w!("https://support.google.com/calendar/answer/37648"),
                     windows::core::PCWSTR::null(),
                     windows::core::PCWSTR::null(),
                     SW_SHOWNORMAL,
@@ -574,6 +626,13 @@ fn bring_to_front(h: HWND) {
         let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
         let _ = SetForegroundWindow(h);
     }
+}
+
+/// Opens the window on one page (3 = calendar).
+pub fn open_page(page: usize) {
+    PAGE.with(|p| p.set(page));
+    refresh();
+    open();
 }
 
 pub fn open() {
