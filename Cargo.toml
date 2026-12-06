@@ -1,8 +1,8 @@
 [package]
 name = "seritbar"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Görev çubuğunda çalan şarkı ve kablosuz cihaz pilleri"
+description = "Görev çubuğunda ve ekranın üstünde şarkı, pil, Claude Code ve Gemini"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -29,6 +29,10 @@ features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Dwm",
     "Win32_System_DataExchange",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_UI_Controls",
     "Graphics_Imaging",
     "Storage_Streams",
     "Foundation",

@@ -16,6 +16,7 @@ use crate::media::Cmd;
 pub const WM_APP_UPDATE: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
 pub const WM_APP_OPEN: u32 = WM_APP + 3;
+pub const WM_APP_GEMINI: u32 = WM_APP + 4;
 
 /// Square album art, premultiplied BGRA, `n`×`n`.
 pub struct Cover {
@@ -43,11 +44,16 @@ pub struct State {
 
 pub static STATE: Mutex<State> = Mutex::new(State { media: None, cover: None, batteries: Vec::new() });
 pub static OVERLAY: AtomicIsize = AtomicIsize::new(0);
+pub static ISLAND: AtomicIsize = AtomicIsize::new(0);
 pub static MEDIA_TX: OnceLock<Sender<Cmd>> = OnceLock::new();
 pub static BATT_TX: OnceLock<Sender<()>> = OnceLock::new();
 
 pub fn overlay() -> HWND {
     HWND(OVERLAY.load(Ordering::Relaxed) as *mut c_void)
+}
+
+pub fn island() -> HWND {
+    HWND(ISLAND.load(Ordering::Relaxed) as *mut c_void)
 }
 
 pub fn post(msg: u32) {
@@ -124,41 +130,56 @@ pub fn set_reg_dword(key: PCWSTR, name: PCWSTR, v: u32) {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Settings {
-    /// true: island at the top of the screen; false: strip on the taskbar
-    pub top: bool,
+    /// 0: strip on the taskbar, 1: island at the top, 2: both
+    pub mode: u32,
     /// taskbar strip next to the clock (true) or at the taskbar's left end
     pub bottom_right: bool,
     pub cover: bool,
     pub batteries: bool,
-    /// island grows on hover to show controls and progress
+    /// island grows on hover to show tabs
     pub expand: bool,
     pub low_alert: bool,
     /// notify when Claude Code finishes or asks for permission
     pub claude_alert: bool,
+    /// time-synced lyrics from lrclib.net in the island
+    pub lyrics: bool,
+}
+
+impl Settings {
+    pub fn strip(&self) -> bool {
+        self.mode != 1
+    }
+    pub fn island(&self) -> bool {
+        self.mode != 0
+    }
 }
 
 pub fn settings() -> Settings {
     let g = |n: PCWSTR, d: bool| reg_dword(KEY, n).map(|v| v != 0).unwrap_or(d);
+    // older versions stored only Top (0/1)
+    let mode = reg_dword(KEY, w!("Mode")).unwrap_or_else(|| reg_dword(KEY, w!("Top")).unwrap_or(0).min(1)).min(2);
     Settings {
-        top: g(w!("Top"), false),
+        mode,
         bottom_right: g(w!("Position"), true),
         cover: g(w!("Cover"), true),
         batteries: g(w!("Batteries"), true),
         expand: g(w!("Expand"), true),
         low_alert: g(w!("LowAlert"), true),
         claude_alert: g(w!("ClaudeAlert"), true),
+        lyrics: g(w!("Lyrics"), true),
     }
 }
 
 pub fn save(s: &Settings) {
+    set_reg_dword(KEY, w!("Mode"), s.mode);
     for (n, v) in [
-        (w!("Top"), s.top),
         (w!("Position"), s.bottom_right),
         (w!("Cover"), s.cover),
         (w!("Batteries"), s.batteries),
         (w!("Expand"), s.expand),
         (w!("LowAlert"), s.low_alert),
         (w!("ClaudeAlert"), s.claude_alert),
+        (w!("Lyrics"), s.lyrics),
     ] {
         set_reg_dword(KEY, n, v as u32);
     }

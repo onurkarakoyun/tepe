@@ -252,6 +252,104 @@ impl Canvas {
         });
     }
 
+    /// Thick line with round ends from (x1, y1) to (x2, y2).
+    pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, w: f32, c: u32, a: f32) {
+        let r = w / 2.0;
+        let (x0, y0, xe, ye) = self.bounds(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs(), r + 1.0);
+        let (dx, dy) = (x2 - x1, y2 - y1);
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+        let cw = self.w;
+        let px = self.px();
+        for py in y0..ye {
+            for qx in x0..xe {
+                let (fx, fy) = (qx as f32 + 0.5 - x1, py as f32 + 0.5 - y1);
+                let t = ((fx * dx + fy * dy) / len2).clamp(0.0, 1.0);
+                let (ex, ey) = (fx - dx * t, fy - dy * t);
+                let d = (ex * ex + ey * ey).sqrt() - r;
+                over(&mut px[(py * cw + qx) as usize], c, a * (0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Concave fillet that joins a shape to the top edge, like a notch's
+    /// shoulders. `x` is the shape's side; the ear sits outside it.
+    pub fn ear(&mut self, x: f32, r: f32, left: bool, c: u32, a: f32) {
+        let cx = if left { x - r } else { x + r };
+        let (x0, y0, x1, y1) = self.bounds(x.min(cx), 0.0, r, r, 0.0);
+        let cw = self.w;
+        let px = self.px();
+        for py in y0..y1.min(r.ceil() as i32) {
+            for qx in x0..x1 {
+                let (fx, fy) = (qx as f32 + 0.5, py as f32 + 0.5);
+                if (left && fx > x) || (!left && fx < x) {
+                    continue;
+                }
+                let d = ((fx - cx).powi(2) + (fy - r).powi(2)).sqrt() - r;
+                over(&mut px[(py * cw + qx) as usize], c, a * (d + 0.5).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Height that word-wrapped text needs at width `w`.
+    pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {
+        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut r = RECT { left: 0, top: 0, right: w, bottom: 0 };
+        unsafe {
+            SelectObject(self.mdc, f.0.into());
+            DrawTextW(self.mdc, &mut t, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+        }
+        r.bottom - r.top
+    }
+
+    /// Word-wrapped text shifted up by `scroll`, visible only inside the box,
+    /// with soft top and bottom edges when there is more to see.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrap(&mut self, x: i32, y: i32, w: i32, h: i32, scroll: i32, s: &str, f: &Font, c: u32, a: f32, fade: i32) {
+        let (x0, y0) = (x.max(0), y.max(0));
+        let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
+        if x1 <= x0 || y1 <= y0 || a <= 0.0 || s.is_empty() {
+            return;
+        }
+        let cw = self.w;
+        {
+            let m = self.mask();
+            for row in y0..y1 {
+                m[(row * cw + x0) as usize..(row * cw + x1) as usize].fill(0);
+            }
+        }
+        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut r = RECT { left: x, top: y - scroll, right: x + w, bottom: y - scroll + 100_000 };
+        unsafe {
+            SelectObject(self.mdc, f.0.into());
+            let _ = GdiFlush();
+            let rgn = CreateRectRgn(x0, y0, x1, y1);
+            SelectClipRgn(self.mdc, Some(rgn));
+            DrawTextW(self.mdc, &mut t, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL);
+            SelectClipRgn(self.mdc, None);
+            let _ = DeleteObject(rgn.into());
+            let _ = GdiFlush();
+        }
+        let total = self.measure_wrap(s, f, w);
+        let (mbits, bits) = (self.mbits, self.bits);
+        let fade = fade.max(1) as f32;
+        for row in y0..y1 {
+            let top = if scroll > 0 { (row - y) as f32 / fade } else { 1.0 };
+            let bot = if total - scroll > h { (y + h - 1 - row) as f32 / fade } else { 1.0 };
+            let edge = top.min(bot).clamp(0.0, 1.0);
+            if edge <= 0.0 {
+                continue;
+            }
+            for col in x0..x1 {
+                let i = (row * cw + col) as usize;
+                let m = unsafe { *mbits.add(i) };
+                let cov = (m & 255).max((m >> 8) & 255).max((m >> 16) & 255);
+                if cov > 0 {
+                    over(unsafe { &mut *bits.add(i) }, c, a * edge * cov as f32 / 255.0);
+                }
+            }
+        }
+    }
+
     pub fn measure(&self, s: &str, f: &Font) -> i32 {
         let mut t: Vec<u16> = s.encode_utf16().collect();
         let mut r = RECT::default();
@@ -368,9 +466,10 @@ impl Canvas {
         }
     }
 
-    pub fn blit(&self, hdc: HDC) {
+    /// Copies a `w`×`h` window of the canvas starting `off` rows down.
+    pub fn blit_from(&self, hdc: HDC, off: i32, w: i32, h: i32) {
         unsafe {
-            let _ = BitBlt(hdc, 0, 0, self.w, self.h, Some(self.dc), 0, 0, SRCCOPY);
+            let _ = BitBlt(hdc, 0, 0, w, h, Some(self.dc), 0, off, SRCCOPY);
         }
     }
 

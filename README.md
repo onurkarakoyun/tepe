@@ -4,11 +4,16 @@ Windows için küçük, az bellek kullanan bir görev çubuğu / ada aracı (Rus
 
 - **Çalan şarkı:** Spotify, tarayıcılar ve Windows medya oturumu kullanan her uygulama. Çerçeveli kapak resmi; uzun isimler kısaltılır, fare üzerine gelince kayar.
 - **Kablosuz cihaz pilleri:** Razer DeathAdder V3 Pro, SteelSeries Apex Pro Mini Wireless, HyperX Cloud III Wireless (USB alıcı üzerinden).
-- **İki görünüm:** görev çubuğunda şerit ya da ekranın üstünde ada. Ada üzerine gelince büyür ve üç sekme gösterir: Müzik, Claude, Cihazlar.
+- **Üç görünüm:** görev çubuğunda şerit (müzik ve pil), ekranın üst kenarına yapışık çentik şeklinde ada (her şey) ya da ikisi birden.
+- **Ada:** iki parlayan gözlü küçük bir yüz; müzikte sallanır, Claude çalışırken etrafa bakınır, izin beklerken irileşir, iş bitince güler, uzun süre bir şey olmazsa uyur. Üzerine gelince büyür; sekmeler: Genel (saat, tarih, özet), Müzik (kapak, ilerleme, zamanlı şarkı sözleri), Claude, Gemini, Cihazlar.
+- **Gemini:** kendi ücretsiz API anahtarınızla adadan soru sorun; `Ctrl+Alt+G` her yerden açar. Anahtar HKCU'da DPAPI ile şifreli saklanır.
+- **Şarkı sözleri:** lrclib.net'ten (anahtarsız); yalnız şarkı adı, sanatçı ve süre gönderilir. Ayarlardan kapatılabilir.
 - **Claude Code durumu:** Claude Code hook'ları üzerinden hangi oturumun çalıştığını, izin beklediğini ya da bitirdiğini gösterir, isterse bildirim verir.
 - Tepsi simgesi, ayarlar penceresi, düşük pil bildirimi, Windows ile başlatma.
 
-Programın kendi belleği yaklaşık 3–4 MB, exe yaklaşık 300 KB.
+Programın kendi belleği yaklaşık 4–5 MB, exe yaklaşık 480 KB.
+
+Windows kilit ekranı ayrı, korumalı bir masaüstünde çalışır; normal uygulamalar orada pencere gösteremez. Kilit ekranında çalan şarkıyı Windows kendisi gösterir.
 
 ## Derleme
 
@@ -26,7 +31,7 @@ Exe'yi başka bir klasöre taşırsanız bağlantıyı kapatıp yeniden açın (
 
 ## Hata ayıklama
 
-- `SERITBAR_PREVIEW=music|claude|devices`: ada açık halde başlar (ekran görüntüsü için).
+- `SERITBAR_PREVIEW=home|music|claude|gemini|devices`: ada açık halde başlar (ekran görüntüsü için).
 - `SERITBAR_HOOK_LOG=<dosya>`: hook sürecinin aldığı ve gönderdiği veriyi dosyaya yazar.
 
 ## Pil protokolleri

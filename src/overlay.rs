@@ -1,5 +1,6 @@
-//! The overlay window: either a strip on the taskbar or an island at the top
-//! of the screen. One per-pixel-alpha layered window renders both.
+//! Two per-pixel-alpha layered windows: a strip on the taskbar (music and
+//! batteries) and a notch-shaped island fused to the top edge of the screen
+//! (everything: a little face, music with lyrics, Claude Code, Gemini, devices).
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -11,20 +12,24 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimePreciseAsFileTime};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::battery::{self, Battery, Kind};
 use crate::canvas::{Align, Canvas, Font};
 use crate::claude::{self, CState, Session};
+use crate::gemini::{self, Status};
+use crate::input::{self, Purpose};
 use crate::media::{self, Cmd};
 use crate::state::{self, Cover, Media, Settings};
-use crate::{settings_win, tray};
+use crate::{lyrics, settings_win, tray};
 
 pub const ICON_MOUSE: &str = "\u{E962}";
 pub const ICON_HEADSET: &str = "\u{E7F6}";
@@ -37,13 +42,21 @@ const ICON_NEXT: &str = "\u{E893}";
 const ICON_BOLT: &str = "\u{E945}";
 const ICON_CHECK: &str = "\u{E73E}";
 const ICON_ALERT: &str = "\u{E7BA}";
+const ICON_SPARK: &str = "\u{2726}";
+const ICON_SEND: &str = "\u{E724}";
+const ICON_CLEAR: &str = "\u{E894}";
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const T_LAYOUT: usize = 1;
 const T_ANIM: usize = 2;
 const T_PROGRESS: usize = 3;
 const T_MARQUEE: usize = 4;
-const T_PULSE: usize = 5;
+const T_FACE: usize = 5;
+const T_BLINK: usize = 6;
+const HOTKEY_ASK: i32 = 1;
+
+const BLACK: u32 = 0x000000;
+const WHITE: u32 = 0xFFFFFF;
 
 pub fn kind_icon(k: Kind) -> &'static str {
     match k {
@@ -76,8 +89,10 @@ struct Env {
 #[derive(Clone, Copy, PartialEq, Default)]
 enum Tab {
     #[default]
+    Home,
     Music,
     Claude,
+    Gemini,
     Devices,
 }
 
@@ -85,20 +100,66 @@ enum Tab {
 enum Hit {
     Media(Cmd),
     Tab(Tab),
+    Ask,
+    ClearChat,
+    Settings,
+    Face,
 }
 
-#[derive(Default)]
 struct Ui {
     env: Option<Env>,
-    hover_since: Option<Instant>,
+    strip_hover: Option<Instant>,
+    isl_hover: Option<Instant>,
+    /// hover of the window being rendered right now (for scrolling text)
+    cur_hover: Option<Instant>,
+    marquee: bool,
     t: f32,
     target: f32,
     hits: Vec<(RECT, Hit)>,
     alerted: Vec<Kind>,
     tab: Tab,
-    /// some text overflowed its box during the last render
-    marquee: bool,
-    pulse_on: bool,
+    face_on: bool,
+    blink_until: Option<Instant>,
+    wink_until: Option<Instant>,
+    pin_until: Option<Instant>,
+    ask_after_open: bool,
+    /// the "ask Gemini" pill, in island window pixels
+    ask_rect: RECT,
+    isl_origin: POINT,
+    gem_scroll: i32,
+    gem_max: i32,
+    last_active: Instant,
+    strip_vis: bool,
+    isl_vis: bool,
+}
+
+impl Default for Ui {
+    fn default() -> Ui {
+        Ui {
+            env: None,
+            strip_hover: None,
+            isl_hover: None,
+            cur_hover: None,
+            marquee: false,
+            t: 0.0,
+            target: 0.0,
+            hits: Vec::new(),
+            alerted: Vec::new(),
+            tab: Tab::Home,
+            face_on: false,
+            blink_until: None,
+            wink_until: None,
+            pin_until: None,
+            ask_after_open: false,
+            ask_rect: RECT::default(),
+            isl_origin: POINT::default(),
+            gem_scroll: 0,
+            gem_max: 0,
+            last_active: Instant::now(),
+            strip_vis: false,
+            isl_vis: false,
+        }
+    }
 }
 
 thread_local! {
@@ -175,6 +236,12 @@ fn headline(sessions: &[Session]) -> Option<&Session> {
     })
 }
 
+fn pinned() -> bool {
+    input::is_open()
+        || gemini::CHAT.lock().unwrap().status == Status::Waiting
+        || UI.with(|u| u.borrow().pin_until.is_some_and(|p| Instant::now() < p))
+}
+
 // ---- shared drawing bits ----------------------------------------------------
 
 struct Fonts {
@@ -183,11 +250,32 @@ struct Fonts {
     sub: Font,
     small: Font,
     big_num: Font,
+    clock: Font,
+    body: Font,
     icon: Font,
     icon_big: Font,
 }
 
+thread_local! {
+    static FONTS: RefCell<Option<(u32, std::rc::Rc<Fonts>)>> = const { RefCell::new(None) };
+}
+
 impl Fonts {
+    /// Fonts for this DPI, made once and reused every frame.
+    fn get(dpi: u32) -> std::rc::Rc<Fonts> {
+        FONTS.with(|f| {
+            let mut f = f.borrow_mut();
+            match &*f {
+                Some((d, fs)) if *d == dpi => fs.clone(),
+                _ => {
+                    let fs = std::rc::Rc::new(Fonts::new(dpi));
+                    *f = Some((dpi, fs.clone()));
+                    fs
+                }
+            }
+        })
+    }
+
     fn new(dpi: u32) -> Fonts {
         let s = |v: i32| v * dpi as i32 / 96;
         let ui = w!("Segoe UI");
@@ -198,6 +286,8 @@ impl Fonts {
             sub: Font::new(s(11), 400, ui),
             small: Font::new(s(10), 400, ui),
             big_num: Font::new(s(18), 600, ui),
+            clock: Font::new(s(40), 300, w!("Segoe UI Variable Display")),
+            body: Font::new(s(12), 400, ui),
             icon: Font::new(s(12), 400, ic),
             icon_big: Font::new(s(16), 400, ic),
         }
@@ -215,7 +305,7 @@ fn scroll_text(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, s: &str, f: &Font
     let hover = UI.with(|u| {
         let mut u = u.borrow_mut();
         u.marquee = true;
-        u.hover_since
+        u.cur_hover
     });
     let Some(since) = hover else {
         c.text(x, y, w, h, s, f, col, a, Align::Left);
@@ -285,10 +375,10 @@ fn draw_cover(c: &mut Canvas, cover: Option<&Cover>, x: f32, y: f32, s: f32, r: 
         Some(cv) => c.image(cv, x, y, s, r, a),
         None => {
             c.fill_rrect_grad(x, y, s, s, r, 0x3B3B46, 0x23232A, a);
-            c.text(x as i32, y as i32, s as i32, s as i32, ICON_MUSIC, icon, 0xFFFFFF, 0.7 * a, Align::Center);
+            c.text(x as i32, y as i32, s as i32, s as i32, ICON_MUSIC, icon, WHITE, 0.7 * a, Align::Center);
         }
     }
-    let edge = if light { 0x000000 } else { 0xFFFFFF };
+    let edge = if light { BLACK } else { WHITE };
     c.stroke_rrect(x, y, s, s, r, 1.0, edge, 0.16 * a);
 }
 
@@ -304,26 +394,131 @@ fn draw_orb(c: &mut Canvas, x: f32, y: f32, d: f32, st: CState, a: f32, icon: &F
     };
     c.glow(x, y, d, d, d / 2.0, d * 0.55, c2, a * 0.35 * pulse);
     c.fill_rrect_grad(x, y, d, d, d / 2.0, c1, c2, a);
-    // a small highlight makes it read as a sphere
-    c.fill_rrect(x + d * 0.22, y + d * 0.16, d * 0.32, d * 0.22, d * 0.11, 0xFFFFFF, a * 0.35);
+    c.fill_rrect(x + d * 0.22, y + d * 0.16, d * 0.32, d * 0.22, d * 0.11, WHITE, a * 0.35);
     if let Some(g) = glyph {
-        c.text(x as i32, y as i32, d as i32, d as i32, g, icon, 0xFFFFFF, a, Align::Center);
+        c.text(x as i32, y as i32, d as i32, d as i32, g, icon, WHITE, a, Align::Center);
+    }
+}
+
+/// Three little bars dancing while music plays.
+fn draw_eq(c: &mut Canvas, x: f32, y: f32, h: f32, unit: f32, color: u32, playing: bool, a: f32) {
+    let t = secs();
+    for i in 0..3 {
+        let k = if playing {
+            0.35 + 0.65 * (0.5 + 0.5 * (t * (5.0 + i as f32 * 1.7) + i as f32 * 1.3).sin())
+        } else {
+            0.25
+        };
+        let bh = (h * k).max(unit);
+        let bx = x + i as f32 * unit * 2.0;
+        c.fill_rrect(bx, y + h - bh, unit, bh, unit / 2.0, color, a);
+    }
+}
+
+// ---- the face ---------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mood {
+    Calm,
+    Music,
+    Work,
+    Alert,
+    Happy,
+    Sleep,
+    Think,
+}
+
+fn mood(media: Option<&Media>, busy: Option<CState>) -> Mood {
+    if gemini::CHAT.lock().unwrap().status == Status::Waiting {
+        return Mood::Think;
+    }
+    match busy {
+        Some(CState::Permission) => return Mood::Alert,
+        Some(CState::Working) => return Mood::Work,
+        Some(CState::Done) => return Mood::Happy,
+        _ => {}
+    }
+    if media.is_some_and(|m| m.playing) {
+        return Mood::Music;
+    }
+    let idle = UI.with(|u| u.borrow().last_active.elapsed());
+    if idle > Duration::from_secs(600) {
+        Mood::Sleep
+    } else {
+        Mood::Calm
+    }
+}
+
+/// Two glowing eyes; the notch itself is the head.
+fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fonts) {
+    let t = secs();
+    let (blink, wink) = UI.with(|ui| {
+        let ui = ui.borrow();
+        let now = Instant::now();
+        (ui.blink_until.is_some_and(|b| now < b), ui.wink_until.is_some_and(|b| now < b))
+    });
+    let (col, glow) = match md {
+        Mood::Work => (0xFFC7A6, 0xD9663E),
+        Mood::Alert => (0xFFD27A, 0xF29D2E),
+        Mood::Happy => (0xB9F5B0, 0x3BB25A),
+        Mood::Think => (0xC9D8FF, 0x6C8CFF),
+        _ => (0xEAF4FF, 0x7FB8FF),
+    };
+    let gap = 5.2 * u;
+    let (mut ox, mut oy) = (0.0, 0.0);
+    match md {
+        Mood::Music => oy = (t * 4.2).sin() * 0.9 * u,
+        Mood::Work => ox = (t * 1.6).sin() * 2.2 * u,
+        Mood::Think => {
+            ox = 1.6 * u;
+            oy = -1.4 * u;
+        }
+        Mood::Alert => ox = (t * 22.0).sin() * 0.35 * u,
+        _ => {}
+    }
+    let (ew, mut eh) = match md {
+        Mood::Alert => (3.4 * u, 6.4 * u),
+        Mood::Work => (3.0 * u, 4.6 * u),
+        _ => (3.0 * u, 5.6 * u),
+    };
+    if blink {
+        eh = 0.9 * u;
+    }
+    for (i, side) in [-1.0f32, 1.0].iter().enumerate() {
+        let ex = cx + side * gap + ox;
+        let ey = cy + oy;
+        c.glow(ex - ew, ey - eh, ew * 2.0, eh * 2.0, ew, 3.2 * u, glow, a * 0.22);
+        let happy = md == Mood::Happy || (wink && i == 1);
+        if happy {
+            let k = 2.3 * u;
+            c.line(ex - k, ey + 0.8 * u, ex, ey - 1.4 * u, 1.5 * u, col, a);
+            c.line(ex, ey - 1.4 * u, ex + k, ey + 0.8 * u, 1.5 * u, col, a);
+        } else if md == Mood::Sleep {
+            c.line(ex - 2.2 * u, ey + 0.6 * u, ex + 2.2 * u, ey + 0.6 * u, 1.3 * u, col, a * 0.7);
+        } else {
+            c.fill_rrect(ex - ew / 2.0, ey - eh / 2.0, ew, eh, ew / 2.0, col, a);
+        }
+    }
+    if md == Mood::Sleep {
+        let k = (t * 0.6).fract();
+        let zs = (cx + gap + 4.0 * u + k * 3.0 * u) as i32;
+        let zy = (cy - 4.0 * u - k * 5.0 * u) as i32;
+        c.text(zs, zy - (5.0 * u) as i32, (8.0 * u) as i32, (8.0 * u) as i32, "z", &f.small, col, a * (1.0 - k) * 0.8, Align::Left);
     }
 }
 
 // ---- taskbar strip ----------------------------------------------------------
 
-fn render_strip(h: HWND, e: &Env) {
+fn render_strip(h: HWND, e: &Env) -> bool {
     let si = |v: i32| v * e.dpi as i32 / 96;
     let (media, cover, batts) = snapshot();
-    let fg = if e.light { 0x1A1A1A } else { 0xFFFFFF };
+    let fg = if e.light { 0x1A1A1A } else { WHITE };
     let its = if e.set.batteries { items(&batts, fg) } else { Vec::new() };
     if media.is_none() && its.is_empty() {
-        hide(h);
-        return;
+        return false;
     }
-    let f = Fonts::new(e.dpi);
-    let Some(m) = Canvas::new(1, 1) else { return };
+    let f = Fonts::get(e.dpi);
+    let Some(m) = Canvas::new(1, 1) else { return false };
     let hh = (e.tb.bottom - e.tb.top).max(1);
     let pad = si(6);
     let lh = si(17);
@@ -342,7 +537,7 @@ fn render_strip(h: HWND, e: &Env) {
     let total = pad + if cover_on { csz + si(9) } else { 0 } + glyph_w + tw + sep + batt_w + pad;
     drop(m);
 
-    let Some(mut c) = Canvas::new(total, hh) else { return };
+    let Some(mut c) = Canvas::new(total, hh) else { return false };
     // alpha 1 everywhere: invisible, but the whole strip takes clicks
     c.clear(0x0100_0000);
     let ys = |n: usize| -> [i32; 2] {
@@ -362,8 +557,8 @@ fn render_strip(h: HWND, e: &Env) {
             let r = si(6) as f32;
             draw_cover(&mut c, cover.as_deref(), x as f32, cy, csz as f32, r, e.light, &f.icon, 1.0);
             if !md.playing {
-                c.fill_rrect(x as f32, cy, csz as f32, csz as f32, r, 0x000000, 0.45);
-                c.text(x, cy as i32, csz, csz, ICON_PAUSE, &f.icon, 0xFFFFFF, 1.0, Align::Center);
+                c.fill_rrect(x as f32, cy, csz as f32, csz as f32, r, BLACK, 0.45);
+                c.text(x, cy as i32, csz, csz, ICON_PAUSE, &f.icon, WHITE, 1.0, Align::Center);
             }
             x += csz + si(9);
         } else {
@@ -399,7 +594,7 @@ fn render_strip(h: HWND, e: &Env) {
         e.tb.left + si(8)
     };
     c.present(h, x0, e.tb.top);
-    UI.with(|u| u.borrow_mut().hits.clear());
+    true
 }
 
 // ---- island -----------------------------------------------------------------
@@ -413,198 +608,303 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 enum Lead {
-    Cover,
+    Media,
     Orb(CState),
 }
 
-/// What the small pill shows: Claude when it is busy, otherwise the music.
+/// What the small notch says next to the face: Claude when it is busy,
+/// otherwise the music.
 struct Compact {
     lead: Lead,
     title: String,
-    sub: String,
     dim: bool,
 }
 
-fn render_island(h: HWND, e: &Env) {
+const MONTHS: [&str; 12] =
+    ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+const DAYS: [&str; 7] = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
+
+fn greeting(hour: u16) -> &'static str {
+    match hour {
+        5..=11 => "Günaydın",
+        12..=17 => "İyi günler",
+        18..=22 => "İyi akşamlar",
+        _ => "İyi geceler",
+    }
+}
+
+fn render_island(h: HWND, e: &Env) -> bool {
     let si = |v: i32| v * e.dpi as i32 / 96;
     let sf = |v: f32| v * e.dpi as f32 / 96.0;
     let (media, cover, batts) = snapshot();
     let sessions = claude::snapshot();
-    let white = 0xFFFFFF;
-    let its = if e.set.batteries { items(&batts, white) } else { Vec::new() };
+    let busy = headline(&sessions).map(|s| s.state);
+    let md_face = mood(media.as_ref(), busy);
     let compact = match headline(&sessions) {
-        Some(s) => Some(Compact { lead: Lead::Orb(s.state), title: s.project.clone(), sub: s.detail.clone(), dim: false }),
+        Some(s) => Some(Compact {
+            lead: Lead::Orb(s.state),
+            title: if s.detail.is_empty() { s.project.clone() } else { format!("{} · {}", s.project, s.detail) },
+            dim: false,
+        }),
         None => media.as_ref().map(|m| Compact {
-            lead: Lead::Cover,
-            title: m.title.clone(),
-            sub: m.artist.clone(),
+            lead: Lead::Media,
+            title: if m.artist.trim().is_empty() { m.title.clone() } else { format!("{} · {}", m.title, m.artist) },
             dim: !m.playing,
         }),
     };
-    if compact.is_none() && its.is_empty() && sessions.is_empty() {
-        hide(h);
-        return;
-    }
-    let f = Fonts::new(e.dpi);
-    let Some(m) = Canvas::new(1, 1) else { return };
+    let f = Fonts::get(e.dpi);
 
-    // ---- compact geometry
-    let ch = si(38);
-    let lead = si(26);
-    let batt_ws: Vec<i32> = its.iter().map(|it| item_w(&m, it, &f, &si)).collect();
-    let batt_w = batt_ws.iter().sum::<i32>() + si(10) * (batt_ws.len() as i32 - 1).max(0);
-    let (mut tw, mut aw) = (0, 0);
-    if let Some(cp) = &compact {
-        tw = m.measure(&cp.title, &f.title).min(si(150));
-        if !cp.sub.trim().is_empty() {
-            aw = m.measure(&cp.sub, &f.sub).min(si(130));
-        }
-    }
+    // ---- compact geometry: [face] [text] [cover / orb]
+    let ch = si(32);
+    let face_w = si(30);
+    let lead = si(20);
+    let tw = compact.as_ref().map_or(0, |cp| {
+        let m = Canvas::new(1, 1);
+        m.map_or(0, |m| m.measure(&cp.title, &f.title).min(si(170)))
+    });
+    let eq_w = if matches!(compact.as_ref().map(|c| &c.lead), Some(Lead::Media)) { si(14) } else { 0 };
     let cw = if compact.is_some() {
-        si(6) + lead + si(10) + tw + if aw > 0 { si(8) + aw } else { 0 } + if its.is_empty() { 0 } else { si(16) + batt_w } + si(16)
+        si(12) + face_w + si(8) + tw + si(10) + eq_w + lead + si(12)
     } else {
-        si(16) + batt_w.max(si(60)) + si(16)
+        si(104)
     };
-    drop(m);
 
     // ---- expanded geometry
-    let ew = si(440).max(cw);
-    let eh = si(158);
+    let ew = si(540).max(cw);
+    let tab = UI.with(|u| u.borrow().tab);
+    // each tab is as tall as its content
+    let eh = match tab {
+        Tab::Home => si(232),
+        Tab::Music if media.is_some() && e.set.lyrics => si(236),
+        Tab::Music => si(196),
+        Tab::Claude if sessions.is_empty() => si(176),
+        Tab::Claude => (si(58) + si(36) * sessions.len().min(5) as i32 + si(16)).max(si(150)),
+        Tab::Gemini => si(244),
+        Tab::Devices => si(186),
+    };
     let raw_t = UI.with(|u| u.borrow().t);
     let t = if e.set.expand { ease(raw_t) } else { 0.0 };
-    let tab = UI.with(|u| u.borrow().tab);
-
-    let margin = si(22);
-    let (ww, wh) = (ew + margin * 2, eh + margin * 2);
-    let Some(mut c) = Canvas::new(ww, wh) else { return };
 
     let pw = lerp(cw as f32, ew as f32, t);
     let ph = lerp(ch as f32, eh as f32, t);
-    let pr = lerp(ch as f32 / 2.0, sf(26.0), t);
-    let px = (ww as f32 - pw) / 2.0;
-    let py = margin as f32;
-    let pyi = py as i32;
+    let pr = lerp(sf(14.0), sf(26.0), t);
+    let er = lerp(sf(9.0), sf(14.0), t);
+    let side = si(30); // room for ears and shadow
+    let ww = pw.ceil() as i32 + side * 2;
+    let wh = ph.ceil() as i32 + si(26);
+    let Some(mut c) = Canvas::new(ww, wh) else { return false };
+    let px = side as f32;
+    let pxi = side;
+    let pwi = pw as i32;
+
     let accent = cover.as_ref().map_or_else(state::accent, |c| c.accent);
-    let busy = headline(&sessions).map(|s| s.state);
     let rim = match busy {
-        Some(CState::Permission) => 0xF29D2E,
-        Some(CState::Working) => 0xD9663E,
-        Some(CState::Done) => 0x3BB25A,
-        _ => accent,
+        Some(CState::Permission) => Some(0xF29D2E),
+        Some(CState::Working) => Some(0xD9663E),
+        Some(CState::Done) => Some(0x3BB25A),
+        _ => None,
     };
 
-    c.shadow(px, py + sf(4.0), pw, ph, pr, sf(18.0), 0.55);
-    c.fill_rrect(px, py, pw, ph, pr, 0x0B0B0D, 0.97);
-    c.stroke_rrect(px, py, pw, ph, pr, sf(1.0), rim, if busy.is_some() { 0.35 } else { 0.10 + 0.12 * t });
-    c.stroke_rrect(px, py, pw, ph, pr, sf(1.0), white, 0.06);
+    // ---- the notch: flat on top, round below, with concave shoulders
+    c.shadow(px + pr, ph * 0.4, pw - pr * 2.0, ph * 0.6, pr, sf(16.0), 0.5);
+    if let Some(rc) = rim {
+        let k = 0.55 + 0.45 * (secs() * 3.0).sin();
+        c.glow(px + pr, ph - sf(3.0), pw - pr * 2.0, sf(3.0), sf(1.5), sf(12.0), rc, 0.55 * k);
+    }
+    c.fill_rrect(px, -pr, pw, ph + pr, pr, BLACK, 1.0);
+    c.ear(px, er, true, BLACK, 1.0);
+    c.ear(px + pw, er, false, BLACK, 1.0);
+    if let Some(rc) = rim {
+        c.fill_rrect(px + pr, ph - sf(1.5), pw - pr * 2.0, sf(1.5), 0.0, rc, 0.8);
+    }
 
     let mut hits: Vec<(RECT, Hit)> = Vec::new();
-    let cx_c = (ww - cw) / 2;
-    let cx_e = (ww - ew) / 2;
-    let lh = si(17);
+    let cx_c = pxi + (pwi - cw) / 2;
+    let ex = pxi + (pwi - ew) / 2;
 
-    // ---- compact content, fading out as the card opens
+    // ---- compact content, fading out as the notch opens
     let ac = (1.0 - t / 0.35).clamp(0.0, 1.0);
-    let glide = matches!(compact.as_ref().map(|c| &c.lead), Some(Lead::Cover)) && tab == Tab::Music && media.is_some();
-    if let Some(cp) = &compact {
-        let lx = (cx_c + si(6)) as f32;
-        let ly = py + (ch - lead) as f32 / 2.0;
-        match cp.lead {
-            Lead::Cover if glide => {
-                // the cover glides from its compact spot to the big one
-                let ce = si(88) as f32;
-                let (gx, gy) = (lerp(lx, (cx_e + si(14)) as f32, t), lerp(ly, py + sf(56.0), t));
-                let gs = lerp(lead as f32, ce, t);
-                draw_cover(&mut c, cover.as_deref(), gx, gy, gs, lerp(sf(13.0), sf(14.0), t), false, &f.icon, 1.0);
-            }
-            Lead::Cover => draw_cover(&mut c, cover.as_deref(), lx, ly, lead as f32, sf(13.0), false, &f.icon, ac),
-            Lead::Orb(st) => draw_orb(&mut c, lx + sf(3.0), ly + sf(3.0), (lead - si(6)) as f32, st, ac, &f.small),
-        }
-        if ac > 0.0 {
-            let a = if cp.dim { 0.55 } else { 1.0 };
-            let x = cx_c + si(6) + lead + si(10);
-            scroll_text(&mut c, x, pyi, tw, ch, &cp.title, &f.title, white, ac * a, e.dpi);
-            if aw > 0 {
-                scroll_text(&mut c, x + tw + si(8), pyi, aw, ch, &cp.sub, &f.sub, white, ac * a * 0.6, e.dpi);
-            }
-        }
-    }
     if ac > 0.0 {
-        let mut bx = cx_c + cw - si(16) - batt_w;
-        if compact.is_none() {
-            bx = cx_c + (cw - batt_w) / 2;
-        }
-        for (it, w) in its.iter().zip(&batt_ws) {
-            draw_item(&mut c, it, bx, pyi + (ch - lh) / 2, lh, white, ac, &f, &si);
-            bx += w + si(10);
+        let fx = if compact.is_some() { (cx_c + si(12) + face_w / 2) as f32 } else { (cx_c + cw / 2) as f32 };
+        draw_face(&mut c, fx, ch as f32 / 2.0, sf(1.6), md_face, ac, &f);
+        hits.push((RECT { left: fx as i32 - si(15), top: 0, right: fx as i32 + si(15), bottom: ch }, Hit::Face));
+        if let Some(cp) = &compact {
+            let x = cx_c + si(12) + face_w + si(8);
+            let a = if cp.dim { 0.55 } else { 1.0 };
+            scroll_text(&mut c, x, 0, tw, ch, &cp.title, &f.title, WHITE, ac * a, e.dpi);
+            let lx = (x + tw + si(10)) as f32;
+            let ly = (ch - lead) as f32 / 2.0;
+            match cp.lead {
+                Lead::Media => {
+                    let playing = media.as_ref().is_some_and(|m| m.playing);
+                    draw_eq(&mut c, lx, ly + sf(5.0), (lead - si(10)) as f32, sf(2.0), accent, playing, ac);
+                    draw_cover(&mut c, cover.as_deref(), lx + eq_w as f32, ly, lead as f32, sf(6.0), false, &f.icon, ac);
+                }
+                Lead::Orb(st) => draw_orb(&mut c, lx + eq_w as f32 + sf(2.0), ly + sf(2.0), (lead - si(4)) as f32, st, ac, &f.small),
+            }
         }
     }
 
     // ---- expanded card, fading in last
     let ae = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+    let mut gem_max = 0;
     if ae > 0.0 {
-        // tabs
-        let mut tx = cx_e + si(14);
-        let ty = pyi + si(12);
-        let tabs = [(Tab::Music, "Müzik"), (Tab::Claude, "Claude"), (Tab::Devices, "Cihazlar")];
+        let top = si(10);
+        // face, tabs, clock
+        draw_face(&mut c, (ex + si(30)) as f32, (top + si(13)) as f32, sf(1.8), md_face, ae, &f);
+        hits.push((RECT { left: ex + si(14), top, right: ex + si(46), bottom: top + si(26) }, Hit::Face));
+        let lt = unsafe { GetLocalTime() };
+        let mut tx = ex + si(56);
+        let tabs = [
+            (Tab::Home, "Genel"),
+            (Tab::Music, "Müzik"),
+            (Tab::Claude, "Claude"),
+            (Tab::Gemini, "Gemini"),
+            (Tab::Devices, "Cihazlar"),
+        ];
         for (tb, name) in tabs {
-            let w = si(82);
+            let w = si(74);
             let sel = tb == tab;
             if sel {
-                c.fill_rrect(tx as f32, ty as f32, w as f32, si(26) as f32, sf(13.0), white, 0.13 * ae);
+                c.fill_rrect(tx as f32, top as f32, w as f32, si(26) as f32, sf(13.0), WHITE, 0.13 * ae);
             }
-            c.text(tx, ty, w, si(26), name, &f.title, white, ae * if sel { 1.0 } else { 0.5 }, Align::Center);
+            c.text(tx, top, w, si(26), name, &f.title, WHITE, ae * if sel { 1.0 } else { 0.5 }, Align::Center);
             if tb == Tab::Claude {
-                if let Some(st) = busy {
-                    let dot = match st {
-                        CState::Permission => 0xF29D2E,
-                        CState::Done => 0x3BB25A,
-                        _ => 0xD9663E,
-                    };
-                    c.fill_rrect((tx + w - si(14)) as f32, (ty + si(7)) as f32, sf(6.0), sf(6.0), sf(3.0), dot, ae);
+                if let Some(rc) = rim {
+                    c.fill_rrect((tx + w - si(12)) as f32, (top + si(7)) as f32, sf(6.0), sf(6.0), sf(3.0), rc, ae);
                 }
             }
-            hits.push((RECT { left: tx, top: ty, right: tx + w, bottom: ty + si(26) }, Hit::Tab(tb)));
-            tx += w + si(4);
+            if tb == Tab::Gemini && gemini::CHAT.lock().unwrap().status == Status::Waiting {
+                c.fill_rrect((tx + w - si(12)) as f32, (top + si(7)) as f32, sf(6.0), sf(6.0), sf(3.0), 0x6C8CFF, ae);
+            }
+            hits.push((RECT { left: tx, top, right: tx + w, bottom: top + si(26) }, Hit::Tab(tb)));
+            tx += w + si(2);
         }
+        let clock = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
+        c.text(ex + ew - si(70), top, si(54), si(26), &clock, &f.title, WHITE, ae * 0.7, Align::Right);
 
-        let (cl, ct) = (cx_e + si(14), pyi + si(50));
-        let cr = cx_e + ew - si(16);
-        let chh = si(96);
+        let (cl, ct) = (ex + si(18), top + si(42));
+        let cr = ex + ew - si(18);
+        let cb = (ph as i32) - si(16);
+        let cwid = cr - cl;
         match tab {
+            Tab::Home => {
+                // left: time and date
+                c.text(cl, ct + si(4), si(180), si(50), &clock, &f.clock, WHITE, ae, Align::Left);
+                let date = format!("{} {}, {}", lt.wDay, MONTHS[(lt.wMonth as usize + 11) % 12], DAYS[lt.wDayOfWeek as usize % 7]);
+                c.text(cl + si(2), ct + si(56), si(180), si(18), &date, &f.sub, WHITE, ae * 0.7, Align::Left);
+                c.text(cl + si(2), ct + si(76), si(180), si(18), greeting(lt.wHour), &f.sub, WHITE, ae * 0.45, Align::Left);
+                if !batts.is_empty() {
+                    let its = items(&batts, WHITE);
+                    let mut bx = cl + si(2);
+                    let by = cb - si(22);
+                    for it in &its {
+                        let w = item_w(&c, it, &f, &si);
+                        draw_item(&mut c, it, bx, by, si(18), WHITE, ae * 0.9, &f, &si);
+                        bx += w + si(12);
+                    }
+                }
+                // right: now playing, Claude, Gemini
+                let rx = cl + si(200);
+                let rw = cr - rx;
+                let card = |c: &mut Canvas, y: i32, hh: i32| {
+                    c.fill_rrect(rx as f32, y as f32, rw as f32, hh as f32, sf(14.0), WHITE, 0.06 * ae);
+                };
+                let y1 = ct;
+                card(&mut c, y1, si(64));
+                match &media {
+                    Some(md) => {
+                        draw_cover(&mut c, cover.as_deref(), (rx + si(10)) as f32, (y1 + si(10)) as f32, si(44) as f32, sf(9.0), false, &f.icon, ae);
+                        let tx = rx + si(64);
+                        let tw2 = rw - si(64) - si(48);
+                        scroll_text(&mut c, tx, y1 + si(12), tw2, si(20), &md.title, &f.title, WHITE, ae, e.dpi);
+                        scroll_text(&mut c, tx, y1 + si(32), tw2, si(18), &md.artist, &f.sub, WHITE, ae * 0.6, e.dpi);
+                        let bx = rx + rw - si(44);
+                        let by = y1 + si(18);
+                        c.fill_rrect(bx as f32, by as f32, si(30) as f32, si(28) as f32, sf(14.0), WHITE, 0.10 * ae);
+                        let g = if md.playing { ICON_PAUSE } else { ICON_PLAY };
+                        c.text(bx, by, si(30), si(28), g, &f.icon, WHITE, ae, Align::Center);
+                        hits.push((RECT { left: bx, top: by, right: bx + si(30), bottom: by + si(28) }, Hit::Media(Cmd::Toggle)));
+                    }
+                    None => c.text(rx, y1, rw, si(64), "Şu an bir şey çalmıyor", &f.sub, WHITE, ae * 0.5, Align::Center),
+                }
+                let y2 = y1 + si(72);
+                card(&mut c, y2, si(34));
+                let (st, line) = match headline(&sessions).or(sessions.first()) {
+                    Some(s) => (
+                        s.state,
+                        format!(
+                            "{} · {}",
+                            s.project,
+                            match s.state {
+                                CState::Working => s.detail.as_str(),
+                                CState::Permission => "izin bekliyor",
+                                CState::Done => "bitti",
+                                CState::Idle => "boşta",
+                            }
+                        ),
+                    ),
+                    None if claude::hooks_installed() => (CState::Idle, "Claude Code boşta".into()),
+                    None => (CState::Idle, "Claude Code bağlı değil".into()),
+                };
+                draw_orb(&mut c, (rx + si(12)) as f32, (y2 + si(10)) as f32, sf(14.0), st, ae, &f.small);
+                scroll_text(&mut c, rx + si(36), y2, rw - si(46), si(34), &line, &f.sub, WHITE, ae * 0.85, e.dpi);
+                hits.push((RECT { left: rx, top: y2, right: rx + rw, bottom: y2 + si(34) }, Hit::Tab(Tab::Claude)));
+                let y3 = y2 + si(42);
+                card(&mut c, y3, si(34));
+                c.text(rx + si(12), y3, si(20), si(34), ICON_SPARK, &f.title, 0x9DB4FF, ae, Align::Left);
+                let gtxt = if gemini::has_key() { "Gemini'ye sor…" } else { "Gemini'yi bağla" };
+                c.text(rx + si(36), y3, rw - si(46), si(34), gtxt, &f.sub, WHITE, ae * 0.6, Align::Left);
+                c.text(rx, y3, rw - si(12), si(34), "Ctrl+Alt+G", &f.small, WHITE, ae * 0.35, Align::Right);
+                let h3 = RECT { left: rx, top: y3, right: rx + rw, bottom: y3 + si(34) };
+                hits.push((h3, if gemini::has_key() { Hit::Ask } else { Hit::Settings }));
+                UI.with(|u| u.borrow_mut().ask_rect = h3);
+            }
             Tab::Music => match &media {
                 None => {
-                    c.text(cl, ct, cr - cl, chh, "Şu an bir şey çalmıyor", &f.sub, white, ae * 0.5, Align::Center);
+                    c.text(cl, ct, cwid, cb - ct, "Şu an bir şey çalmıyor", &f.sub, WHITE, ae * 0.5, Align::Center);
                 }
                 Some(md) => {
-                    if !glide {
-                        draw_cover(&mut c, cover.as_deref(), cl as f32, (ct + si(6)) as f32, si(88) as f32, sf(14.0), false, &f.icon, ae);
-                    }
-                    let rx = cl + si(88) + si(16);
+                    let cs = si(104);
+                    draw_cover(&mut c, cover.as_deref(), cl as f32, (ct + si(2)) as f32, cs as f32, sf(16.0), false, &f.icon, ae);
+                    let rx = cl + cs + si(18);
                     let rw = cr - rx;
-                    scroll_text(&mut c, rx, ct + si(6), rw, si(22), &md.title, &f.title_big, white, ae, e.dpi);
-                    scroll_text(&mut c, rx, ct + si(28), rw, si(18), &md.artist, &f.sub, white, ae * 0.65, e.dpi);
+                    scroll_text(&mut c, rx, ct + si(4), rw, si(22), &md.title, &f.title_big, WHITE, ae, e.dpi);
+                    scroll_text(&mut c, rx, ct + si(26), rw, si(18), &md.artist, &f.sub, WHITE, ae * 0.65, e.dpi);
                     if md.end > 0 {
                         let frac = position(md) as f32 / md.end as f32;
                         let by = (ct + si(54)) as f32;
-                        c.fill_rrect(rx as f32, by, rw as f32, sf(4.0), sf(2.0), white, 0.16 * ae);
+                        c.fill_rrect(rx as f32, by, rw as f32, sf(4.0), sf(2.0), WHITE, 0.16 * ae);
                         c.fill_rrect(rx as f32, by, rw as f32 * frac.clamp(0.0, 1.0), sf(4.0), sf(2.0), accent, ae);
                         let ty = ct + si(60);
-                        c.text(rx, ty, si(60), si(14), &fmt_time(position(md)), &f.small, white, ae * 0.55, Align::Left);
-                        c.text(rx + rw - si(60), ty, si(60), si(14), &fmt_time(md.end), &f.small, white, ae * 0.55, Align::Right);
+                        c.text(rx, ty, si(60), si(14), &fmt_time(position(md)), &f.small, WHITE, ae * 0.55, Align::Left);
+                        c.text(rx + rw - si(60), ty, si(60), si(14), &fmt_time(md.end), &f.small, WHITE, ae * 0.55, Align::Right);
                     }
-                    let by = ct + si(72);
-                    let bh = si(26);
+                    let by = ct + si(78);
+                    let bh = si(28);
                     let mut bx = rx - si(7);
                     let play = if md.playing { ICON_PAUSE } else { ICON_PLAY };
                     for (g, cmd, big) in [(ICON_PREV, Cmd::Prev, false), (play, Cmd::Toggle, true), (ICON_NEXT, Cmd::Next, false)] {
-                        let bw = si(32);
+                        let bw = si(34);
                         if big {
-                            c.fill_rrect(bx as f32 + sf(2.0), by as f32, (bw - si(4)) as f32, bh as f32, bh as f32 / 2.0, white, 0.10 * ae);
+                            c.fill_rrect(bx as f32 + sf(2.0), by as f32, (bw - si(4)) as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.10 * ae);
                         }
-                        c.text(bx, by, bw, bh, g, if big { &f.icon_big } else { &f.icon }, white, ae, Align::Center);
+                        c.text(bx, by, bw, bh, g, if big { &f.icon_big } else { &f.icon }, WHITE, ae, Align::Center);
                         hits.push((RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, Hit::Media(cmd)));
                         bx += bw + si(4);
+                    }
+                    // lyrics under everything
+                    let ly = ct + si(118);
+                    if e.set.lyrics {
+                        match lyrics::at(position(md)) {
+                            Some((cur, next)) => {
+                                c.text(cl, ly, cwid, si(22), &cur, &f.title_big, WHITE, ae, Align::Left);
+                                c.text(cl, ly + si(24), cwid, si(18), &next, &f.sub, WHITE, ae * 0.4, Align::Left);
+                            }
+                            None => {
+                                c.text(cl, ly + si(8), cwid, si(18), "Bu şarkının sözleri bulunamadı", &f.sub, WHITE, ae * 0.3, Align::Left);
+                            }
+                        }
                     }
                 }
             },
@@ -615,56 +915,121 @@ fn render_island(h: HWND, e: &Env) {
                     } else {
                         ("Claude Code bağlı değil", "Ayarlar › Claude Code'a bağla")
                     };
-                    c.text(cl, ct + si(22), cr - cl, si(20), msg, &f.title, white, ae * 0.8, Align::Center);
-                    c.text(cl, ct + si(44), cr - cl, si(18), hint, &f.sub, white, ae * 0.45, Align::Center);
+                    c.text(cl, ct + si(50), cwid, si(20), msg, &f.title, WHITE, ae * 0.8, Align::Center);
+                    c.text(cl, ct + si(72), cwid, si(18), hint, &f.sub, WHITE, ae * 0.45, Align::Center);
                 } else {
-                    let rh = si(31);
-                    for (i, s) in sessions.iter().take(3).enumerate() {
+                    let rh = si(36);
+                    for (i, s) in sessions.iter().take(5).enumerate() {
                         let ry = ct + i as i32 * rh;
                         if i > 0 {
-                            c.fill_rrect(cl as f32, ry as f32, (cr - cl) as f32, 1.0, 0.0, white, 0.06 * ae);
+                            c.fill_rrect(cl as f32, ry as f32, cwid as f32, 1.0, 0.0, WHITE, 0.06 * ae);
                         }
                         draw_orb(&mut c, cl as f32 + sf(2.0), (ry + (rh - si(14)) / 2) as f32, sf(14.0), s.state, ae, &f.small);
                         let nx = cl + si(26);
-                        let nw = c.measure(&s.project, &f.title).min(si(130));
-                        c.text(nx, ry, nw, rh, &s.project, &f.title, white, ae, Align::Left);
+                        let nw = c.measure(&s.project, &f.title).min(si(150));
+                        c.text(nx, ry, nw, rh, &s.project, &f.title, WHITE, ae, Align::Left);
                         let ago = fmt_ago(s.since.elapsed());
                         let agw = si(46);
                         let dx = nx + nw + si(10);
-                        scroll_text(&mut c, dx, ry, cr - agw - dx - si(6), rh, &s.detail, &f.sub, white, ae * 0.65, e.dpi);
-                        c.text(cr - agw, ry, agw, rh, &ago, &f.small, white, ae * 0.45, Align::Right);
+                        scroll_text(&mut c, dx, ry, cr - agw - dx - si(6), rh, &s.detail, &f.sub, WHITE, ae * 0.65, e.dpi);
+                        c.text(cr - agw, ry, agw, rh, &ago, &f.small, WHITE, ae * 0.45, Align::Right);
                     }
+                }
+            }
+            Tab::Gemini => {
+                if !gemini::has_key() {
+                    c.text(cl, ct + si(36), cwid, si(20), "Gemini bağlı değil", &f.title, WHITE, ae * 0.85, Align::Center);
+                    c.text(cl, ct + si(58), cwid, si(18), "Ücretsiz API anahtarını Ayarlar › Gemini'ye ekle", &f.sub, WHITE, ae * 0.5, Align::Center);
+                    let (bw, bh) = (si(130), si(30));
+                    let bx = cl + (cwid - bw) / 2;
+                    let by = ct + si(92);
+                    c.fill_rrect(bx as f32, by as f32, bw as f32, bh as f32, sf(15.0), WHITE, 0.12 * ae);
+                    c.text(bx, by, bw, bh, "Ayarları aç", &f.title, WHITE, ae, Align::Center);
+                    hits.push((RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, Hit::Settings));
+                } else {
+                    let chat = gemini::CHAT.lock().unwrap();
+                    let ah = si(34);
+                    let ay = cb - ah;
+                    let area_b = ay - si(10);
+                    let last_q = chat.turns.iter().rev().find(|t| t.0).map(|t| t.1.clone());
+                    let answer = chat.turns.last().filter(|t| !t.0).map(|t| t.1.clone());
+                    let status = chat.status.clone();
+                    let empty = chat.turns.is_empty();
+                    drop(chat);
+                    if empty && status == Status::Idle {
+                        c.text(cl, ct + si(30), cwid, si(20), "Bir şey sor", &f.title, WHITE, ae * 0.85, Align::Center);
+                        c.text(cl, ct + si(52), cwid, si(18), "Çeviri, tarif, kısa bir hesap, kod sorusu…", &f.sub, WHITE, ae * 0.45, Align::Center);
+                        c.text(cl, ct + si(72), cwid, si(18), "Ctrl+Alt+G ile her yerden açılır", &f.small, WHITE, ae * 0.35, Align::Center);
+                    } else {
+                        let mut y = ct;
+                        if let Some(q) = &last_q {
+                            c.text(cl, y, cwid, si(18), &format!("Sen: {q}"), &f.sub, WHITE, ae * 0.45, Align::Left);
+                            y += si(22);
+                        }
+                        match &status {
+                            Status::Waiting => {
+                                let n = ((secs() * 3.0) as usize % 3) + 1;
+                                let txt = format!("Düşünüyor{}", ".".repeat(n));
+                                c.text(cl, y, cwid, si(20), &txt, &f.body, 0x9DB4FF, ae, Align::Left);
+                            }
+                            Status::Error(msg) => {
+                                c.text(cl, y, cwid, si(20), msg, &f.body, 0xFF8A80, ae, Align::Left);
+                            }
+                            Status::Idle => {
+                                if let Some(a) = &answer {
+                                    let box_h = area_b - y;
+                                    let full = c.measure_wrap(a, &f.body, cwid);
+                                    gem_max = (full - box_h).max(0);
+                                    let scroll = UI.with(|u| u.borrow().gem_scroll).min(gem_max);
+                                    c.text_wrap(cl, y, cwid, box_h, scroll, a, &f.body, WHITE, ae * 0.92, si(14));
+                                }
+                            }
+                        }
+                    }
+                    // ask pill and clear button
+                    let pw2 = cwid - si(44);
+                    c.fill_rrect(cl as f32, ay as f32, pw2 as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
+                    c.text(cl + si(14), ay, si(20), ah, ICON_SPARK, &f.title, 0x9DB4FF, ae, Align::Left);
+                    c.text(cl + si(36), ay, pw2 - si(80), ah, "Gemini'ye sor…", &f.sub, WHITE, ae * 0.5, Align::Left);
+                    c.text(cl + pw2 - si(36), ay, si(24), ah, ICON_SEND, &f.icon, WHITE, ae * 0.6, Align::Center);
+                    let ask = RECT { left: cl, top: ay, right: cl + pw2, bottom: ay + ah };
+                    hits.push((ask, Hit::Ask));
+                    UI.with(|u| u.borrow_mut().ask_rect = ask);
+                    let bx = cr - ah;
+                    c.fill_rrect(bx as f32, ay as f32, ah as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
+                    c.text(bx, ay, ah, ah, ICON_CLEAR, &f.icon, WHITE, ae * 0.6, Align::Center);
+                    hits.push((RECT { left: bx, top: ay, right: bx + ah, bottom: ay + ah }, Hit::ClearChat));
                 }
             }
             Tab::Devices => {
                 if batts.is_empty() {
-                    c.text(cl, ct, cr - cl, chh, "Bağlı kablosuz cihaz yok", &f.sub, white, ae * 0.5, Align::Center);
+                    c.text(cl, ct, cwid, cb - ct, "Bağlı kablosuz cihaz yok", &f.sub, WHITE, ae * 0.5, Align::Center);
                 } else {
                     let n = batts.len() as i32;
                     let gap = si(10);
-                    let cwid = ((cr - cl) - gap * (n - 1)) / n;
+                    let cw2 = (cwid - gap * (n - 1)) / n;
                     for (i, b) in batts.iter().enumerate() {
-                        let x = cl + i as i32 * (cwid + gap);
-                        let y = ct + si(4);
-                        let hcard = si(86);
-                        c.fill_rrect(x as f32, y as f32, cwid as f32, hcard as f32, sf(14.0), white, 0.06 * ae);
-                        c.text(x + si(12), y + si(10), si(24), si(20), kind_icon(b.kind), &f.icon_big, white, ae * 0.9, Align::Left);
-                        c.text(x + si(40), y + si(10), cwid - si(50), si(20), kind_name(b.kind), &f.sub, white, ae * 0.6, Align::Left);
+                        let x = cl + i as i32 * (cw2 + gap);
+                        let y = ct + si(10);
+                        let hcard = si(110);
+                        c.fill_rrect(x as f32, y as f32, cw2 as f32, hcard as f32, sf(16.0), WHITE, 0.06 * ae);
+                        c.text(x + si(14), y + si(12), si(24), si(22), kind_icon(b.kind), &f.icon_big, WHITE, ae * 0.9, Align::Left);
+                        c.text(x + si(42), y + si(12), cw2 - si(52), si(22), kind_name(b.kind), &f.sub, WHITE, ae * 0.6, Align::Left);
                         let (num, col) = match b.level {
-                            Some(l) => (format!("%{l}"), level_color(Some(l), b.charging, white)),
+                            Some(l) => (format!("%{l}"), level_color(Some(l), b.charging, WHITE)),
                             None => ("–".into(), 0x9A9A9A),
                         };
                         let nw = c.measure(&num, &f.big_num);
-                        c.text(x + si(12), y + si(34), nw + 2, si(26), &num, &f.big_num, col, ae, Align::Left);
+                        c.text(x + si(14), y + si(44), nw + 2, si(28), &num, &f.big_num, col, ae, Align::Left);
                         if b.charging {
-                            c.text(x + si(14) + nw, y + si(34), si(18), si(26), ICON_BOLT, &f.icon, 0x5AD15A, ae, Align::Left);
+                            c.text(x + si(16) + nw, y + si(44), si(18), si(28), ICON_BOLT, &f.icon, 0x5AD15A, ae, Align::Left);
                         }
-                        let bar_w = (cwid - si(24)) as f32;
-                        let by = (y + si(68)) as f32;
-                        c.fill_rrect((x + si(12)) as f32, by, bar_w, sf(5.0), sf(2.5), white, 0.14 * ae);
+                        let bar_w = (cw2 - si(28)) as f32;
+                        let by = (y + si(86)) as f32;
+                        c.fill_rrect((x + si(14)) as f32, by, bar_w, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
                         if let Some(l) = b.level {
                             let fill = level_color(Some(l), b.charging, 0x5AD15A);
-                            c.fill_rrect((x + si(12)) as f32, by, bar_w * l as f32 / 100.0, sf(5.0), sf(2.5), fill, ae);
+                            c.fill_rrect((x + si(14)) as f32, by, bar_w * l as f32 / 100.0, sf(5.0), sf(2.5), fill, ae);
                         }
                     }
                 }
@@ -673,92 +1038,138 @@ fn render_island(h: HWND, e: &Env) {
     }
 
     let x0 = (e.mon.left + e.mon.right) / 2 - ww / 2;
-    let y0 = e.mon.top + si(6) - margin;
+    let y0 = e.mon.top;
     c.present(h, x0, y0);
-    UI.with(|u| u.borrow_mut().hits = hits);
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.hits = hits;
+        u.isl_origin = POINT { x: x0, y: y0 };
+        u.gem_max = gem_max;
+        u.gem_scroll = u.gem_scroll.min(gem_max);
+    });
 
-    // keep the orb breathing while Claude is busy (or just finished)
-    let need_pulse = busy.is_some();
-    let on = UI.with(|u| u.borrow().pulse_on);
+    // keep the face alive while something is going on
+    let blinking = UI.with(|u| u.borrow().blink_until.is_some_and(|b| Instant::now() < b))
+        || UI.with(|u| u.borrow().wink_until.is_some_and(|b| Instant::now() < b));
+    let need = blinking || !matches!(md_face, Mood::Calm | Mood::Sleep | Mood::Happy) || rim.is_some();
+    set_face_timer(need);
+    true
+}
+
+fn set_face_timer(on: bool) {
+    let was = UI.with(|u| std::mem::replace(&mut u.borrow_mut().face_on, on));
     unsafe {
-        if need_pulse && !on {
-            SetTimer(Some(h), T_PULSE, 80, None);
-        } else if !need_pulse && on {
-            let _ = KillTimer(Some(h), T_PULSE);
+        if on && !was {
+            SetTimer(Some(state::overlay()), T_FACE, 70, None);
+        } else if !on && was {
+            let _ = KillTimer(Some(state::overlay()), T_FACE);
         }
     }
-    UI.with(|u| u.borrow_mut().pulse_on = need_pulse);
 }
 
 // ---- render / visibility ----------------------------------------------------
 
-fn hide(h: HWND) {
-    unsafe {
-        let _ = ShowWindow(h, SW_HIDE);
-    }
-}
-
-fn render() {
-    let h = state::overlay();
-    let Some(e) = env() else { return };
+fn prepare() -> Option<Env> {
+    let e = env()?;
     UI.with(|u| {
         let mut u = u.borrow_mut();
         u.env = Some(e);
         u.marquee = false;
     });
-    if e.set.top {
-        render_island(h, &e);
-    } else {
-        if UI.with(|u| u.borrow().pulse_on) {
-            unsafe {
-                let _ = KillTimer(Some(h), T_PULSE);
-            }
-            UI.with(|u| u.borrow_mut().pulse_on = false);
-        }
-        render_strip(h, &e);
-    }
-    update_visibility(&e.set);
+    Some(e)
 }
 
-fn has_content(set: &Settings) -> bool {
-    let s = state::STATE.lock().unwrap();
-    s.media.is_some() || (set.batteries && !s.batteries.is_empty()) || (set.top && !claude::snapshot().is_empty())
+fn render_isl_only(e: &Env) {
+    let h = state::island();
+    let vis = e.set.island() && {
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.cur_hover = u.isl_hover;
+        });
+        render_island(h, e)
+    };
+    if !vis {
+        set_face_timer(false);
+    }
+    UI.with(|u| u.borrow_mut().isl_vis = vis);
+}
+
+fn render() {
+    let Some(e) = prepare() else { return };
+    let strip_vis = e.set.strip() && {
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.cur_hover = u.strip_hover;
+        });
+        render_strip(state::overlay(), &e)
+    };
+    UI.with(|u| u.borrow_mut().strip_vis = strip_vis);
+    render_isl_only(&e);
+    update_visibility();
+}
+
+fn render_island_frame() {
+    let marquee = UI.with(|u| u.borrow().marquee);
+    let Some(e) = prepare() else { return };
+    render_isl_only(&e);
+    // keep the strip's marquee flag alive while it scrolls
+    if marquee {
+        UI.with(|u| u.borrow_mut().marquee = true);
+    }
+}
+
+fn fullscreen() -> bool {
+    matches!(
+        unsafe { SHQueryUserNotificationState() },
+        Ok(QUNS_BUSY) | Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE)
+    )
 }
 
 /// Hide while a fullscreen app or game runs; otherwise stay on top.
-fn update_visibility(set: &Settings) {
-    let h = state::overlay();
-    let fullscreen = matches!(
-        unsafe { SHQueryUserNotificationState() },
-        Ok(QUNS_BUSY) | Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE)
-    );
-    unsafe {
-        if !has_content(set) || fullscreen {
-            let _ = ShowWindow(h, SW_HIDE);
-        } else {
-            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-            raise();
+fn update_visibility() {
+    let fs = fullscreen();
+    let (sv, iv) = UI.with(|u| {
+        let u = u.borrow();
+        (u.strip_vis, u.isl_vis)
+    });
+    for (h, vis) in [(state::overlay(), sv), (state::island(), iv)] {
+        unsafe {
+            if !vis || fs {
+                let _ = ShowWindow(h, SW_HIDE);
+            } else {
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+    raise();
+}
+
+fn raise() {
+    // never cover the text box that sits on top of the island
+    if input::is_open() {
+        return;
+    }
+    for h in [state::overlay(), state::island()] {
+        unsafe {
+            if IsWindowVisible(h).as_bool() {
+                let _ = SetWindowPos(
+                    h,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
         }
     }
 }
 
-fn raise() {
-    unsafe {
-        let _ = SetWindowPos(
-            state::overlay(),
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-        );
-    }
-}
-
-/// Tooltip text and one-time low battery notifications.
+/// Tooltip text, lyrics lookup and one-time low battery notifications.
 fn on_update(h: HWND) {
     let (media, _, batts) = snapshot();
+    let set = state::settings();
     let mut tip = String::from("Seritbar");
     if let Some(s) = headline(&claude::snapshot()) {
         tip.push_str(&format!("\nClaude · {}: {}", s.project, s.detail));
@@ -770,6 +1181,12 @@ fn on_update(h: HWND) {
             tip.push_str(" – ");
         }
         tip.push_str(&m.title);
+        if m.playing {
+            UI.with(|u| u.borrow_mut().last_active = Instant::now());
+        }
+        if set.lyrics && set.island() && !m.title.trim().is_empty() {
+            lyrics::track(m);
+        }
     }
     let parts: Vec<String> = batts
         .iter()
@@ -784,7 +1201,7 @@ fn on_update(h: HWND) {
     }
     tray::set_tip(h, &tip);
 
-    if !state::settings().low_alert {
+    if !set.low_alert {
         return;
     }
     UI.with(|u| {
@@ -804,6 +1221,7 @@ fn on_update(h: HWND) {
 
 fn on_claude(h: HWND, json: &str) {
     let alert = claude::apply(json);
+    UI.with(|u| u.borrow_mut().last_active = Instant::now());
     if state::settings().claude_alert {
         match alert {
             claude::Alert::Done { project, text } => tray::balloon(h, &format!("Claude bitirdi · {project}"), &text),
@@ -818,63 +1236,145 @@ fn on_claude(h: HWND, json: &str) {
     settings_win::refresh();
 }
 
+/// An answer arrived, or the text box closed.
+fn on_gemini() {
+    let st = gemini::CHAT.lock().unwrap().status.clone();
+    let answered = st != Status::Waiting && !input::is_open();
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.last_active = Instant::now();
+        if st == Status::Waiting {
+            u.gem_scroll = 0;
+        }
+        if answered && u.tab == Tab::Gemini && u.t > 0.0 {
+            // leave the answer up for a while even without the mouse
+            u.pin_until = Some(Instant::now() + Duration::from_secs(if u.isl_hover.is_some() { 1 } else { 25 }));
+        }
+    });
+    maybe_collapse();
+    render();
+}
+
+fn open_island(tab: Tab) {
+    let start = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.tab = tab;
+        u.target = 1.0;
+        u.t < 1.0
+    });
+    if start {
+        unsafe {
+            SetTimer(Some(state::overlay()), T_ANIM, 15, None);
+        }
+    } else {
+        render();
+    }
+}
+
+fn maybe_collapse() {
+    let hovered = UI.with(|u| u.borrow().isl_hover.is_some());
+    if hovered || pinned() {
+        return;
+    }
+    let go = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        let go = u.target > 0.0;
+        u.target = 0.0;
+        u.pin_until = None;
+        go
+    });
+    if go {
+        unsafe {
+            SetTimer(Some(state::overlay()), T_ANIM, 15, None);
+        }
+    }
+}
+
+fn open_ask() {
+    let Some(e) = UI.with(|u| u.borrow().env) else { return };
+    let (r, o) = UI.with(|u| {
+        let u = u.borrow();
+        (u.ask_rect, u.isl_origin)
+    });
+    if r.right <= r.left {
+        return;
+    }
+    let sr = RECT { left: o.x + r.left, top: o.y + r.top, right: o.x + r.right, bottom: o.y + r.bottom };
+    input::open(Purpose::Gemini, sr, e.dpi, None);
+}
+
 // ---- input ------------------------------------------------------------------
 
+fn track_leave(h: HWND) {
+    unsafe {
+        let mut tme = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: h,
+            dwHoverTime: 0,
+        };
+        let _ = TrackMouseEvent(&mut tme);
+    }
+}
+
 fn on_hover(h: HWND) {
+    let island = h == state::island();
     let set = state::settings();
     let start = UI.with(|u| {
         let mut u = u.borrow_mut();
-        if u.hover_since.is_some() {
+        let slot = if island { &mut u.isl_hover } else { &mut u.strip_hover };
+        if slot.is_some() {
             return false;
         }
-        u.hover_since = Some(Instant::now());
-        if set.top && set.expand {
+        *slot = Some(Instant::now());
+        u.last_active = Instant::now();
+        if island && set.expand {
             u.target = 1.0;
             if u.t == 0.0 {
                 // open on whatever is most interesting right now
                 let sessions = claude::snapshot();
-                let media = state::STATE.lock().unwrap().media.is_some();
                 u.tab = if headline(&sessions).is_some() {
                     Tab::Claude
-                } else if media {
-                    Tab::Music
-                } else if !sessions.is_empty() {
-                    Tab::Claude
+                } else if gemini::CHAT.lock().unwrap().status == Status::Waiting {
+                    Tab::Gemini
                 } else {
-                    Tab::Devices
+                    Tab::Home
                 };
             }
         }
         true
     });
     if start {
+        track_leave(h);
         unsafe {
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: h,
-                dwHoverTime: 0,
-            };
-            let _ = TrackMouseEvent(&mut tme);
-            if set.top && set.expand {
-                SetTimer(Some(h), T_ANIM, 15, None);
+            if island && set.expand {
+                SetTimer(Some(state::overlay()), T_ANIM, 15, None);
             }
-            SetTimer(Some(h), T_MARQUEE, 33, None);
+            SetTimer(Some(state::overlay()), T_MARQUEE, 33, None);
         }
     }
 }
 
 fn on_leave(h: HWND) {
+    let island = h == state::island();
     UI.with(|u| {
         let mut u = u.borrow_mut();
-        u.hover_since = None;
-        u.target = 0.0;
+        if island {
+            u.isl_hover = None;
+        } else {
+            u.strip_hover = None;
+        }
+    });
+    if island {
+        maybe_collapse();
+    }
+    let any = UI.with(|u| {
+        let u = u.borrow();
+        u.isl_hover.is_some() || u.strip_hover.is_some()
     });
     unsafe {
-        let _ = KillTimer(Some(h), T_PROGRESS);
-        let _ = KillTimer(Some(h), T_MARQUEE);
-        if state::settings().top {
-            SetTimer(Some(h), T_ANIM, 15, None);
+        if !any {
+            let _ = KillTimer(Some(state::overlay()), T_MARQUEE);
         }
     }
     render();
@@ -884,26 +1384,37 @@ fn anim_step(h: HWND) {
     let (done, t) = UI.with(|u| {
         let mut u = u.borrow_mut();
         // a short dwell before growing, so passing the mouse by does nothing
-        if u.target > u.t && u.hover_since.is_some_and(|s| s.elapsed().as_millis() < 140) {
+        if u.target > u.t && u.isl_hover.is_some_and(|s| s.elapsed().as_millis() < 140) {
             return (false, u.t);
         }
         let step = 0.11;
         u.t = if u.target > u.t { (u.t + step).min(u.target) } else { (u.t - step).max(u.target) };
         (u.t == u.target, u.t)
     });
-    render();
+    render_island_frame();
     if done {
         unsafe {
             let _ = KillTimer(Some(h), T_ANIM);
             if t >= 1.0 {
-                SetTimer(Some(h), T_PROGRESS, 1000, None);
+                SetTimer(Some(h), T_PROGRESS, 500, None);
+                let ask = UI.with(|u| std::mem::take(&mut u.borrow_mut().ask_after_open));
+                if ask {
+                    open_ask();
+                }
+            } else {
+                let _ = KillTimer(Some(h), T_PROGRESS);
+                UI.with(|u| u.borrow_mut().gem_scroll = 0);
             }
         }
     }
 }
 
-fn on_click(lp: LPARAM) {
+fn on_click(h: HWND, lp: LPARAM) {
     let pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+    if h != state::island() {
+        state::media_cmd(Cmd::Toggle);
+        return;
+    }
     let (hit, t) = UI.with(|u| {
         let u = u.borrow();
         let hit = u.hits.iter().find(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom);
@@ -915,19 +1426,49 @@ fn on_click(lp: LPARAM) {
             UI.with(|u| u.borrow_mut().tab = tab);
             render();
         }
+        Some(Hit::Ask) => open_ask(),
+        Some(Hit::ClearChat) => {
+            gemini::clear();
+            UI.with(|u| u.borrow_mut().gem_scroll = 0);
+            render();
+        }
+        Some(Hit::Settings) => settings_win::open(),
+        Some(Hit::Face) => {
+            UI.with(|u| u.borrow_mut().wink_until = Some(Instant::now() + Duration::from_millis(700)));
+            render_island_frame();
+        }
         None if t < 0.5 => state::media_cmd(Cmd::Toggle),
         None => {}
+    }
+}
+
+fn on_wheel(h: HWND, wp: WPARAM) {
+    let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
+    let gem = h == state::island() && UI.with(|u| {
+        let u = u.borrow();
+        u.tab == Tab::Gemini && u.t >= 1.0
+    });
+    if gem {
+        let dpi = UI.with(|u| u.borrow().env.map_or(96, |e| e.dpi)) as i32;
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            let step = 40 * dpi / 96 * if delta < 0 { 1 } else { -1 };
+            u.gem_scroll = (u.gem_scroll + step).clamp(0, u.gem_max);
+        });
+        render_island_frame();
+    } else {
+        state::media_cmd(if delta < 0 { Cmd::Next } else { Cmd::Prev });
     }
 }
 
 // ---- menu -------------------------------------------------------------------
 
 const ID_SETTINGS: usize = 1;
+const ID_ASK: usize = 2;
 const ID_TOGGLE: usize = 10;
 const ID_PREV: usize = 11;
 const ID_NEXT: usize = 12;
-const ID_BOTTOM: usize = 20;
-const ID_TOP: usize = 21;
+const ID_MODE: usize = 20; // + 0, 1, 2
 const ID_REFRESH: usize = 30;
 const ID_EXIT: usize = 40;
 
@@ -937,13 +1478,17 @@ fn show_menu(h: HWND) {
         let set = state::settings();
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(m, MF_STRING, ID_SETTINGS, w!("Ayarlar…"));
+        if set.island() {
+            let _ = AppendMenuW(m, MF_STRING, ID_ASK, w!("Gemini'ye sor\tCtrl+Alt+G"));
+        }
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, ID_TOGGLE, w!("Oynat / Duraklat"));
         let _ = AppendMenuW(m, MF_STRING, ID_PREV, w!("Önceki parça"));
         let _ = AppendMenuW(m, MF_STRING, ID_NEXT, w!("Sonraki parça"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(m, MF_STRING | check(!set.top), ID_BOTTOM, w!("Görev çubuğunda göster"));
-        let _ = AppendMenuW(m, MF_STRING | check(set.top), ID_TOP, w!("Üstte ada olarak göster"));
+        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 0), ID_MODE, w!("Yalnız görev çubuğu"));
+        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 1), ID_MODE + 1, w!("Yalnız üstte ada"));
+        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 2), ID_MODE + 2, w!("İkisi birden"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, ID_REFRESH, w!("Pilleri şimdi yenile"));
         let _ = AppendMenuW(m, MF_STRING, ID_EXIT, w!("Çıkış"));
@@ -951,27 +1496,51 @@ fn show_menu(h: HWND) {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(h);
-        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_NONOTIFY, pt.x, pt.y, None, h, None)
-            .0 as usize;
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, None, h, None).0 as usize;
         let _ = DestroyMenu(m);
 
         match cmd {
             ID_SETTINGS => settings_win::open(),
+            ID_ASK => ask_anywhere(),
             ID_TOGGLE => state::media_cmd(Cmd::Toggle),
             ID_PREV => state::media_cmd(Cmd::Prev),
             ID_NEXT => state::media_cmd(Cmd::Next),
-            ID_BOTTOM | ID_TOP => {
+            c if (ID_MODE..ID_MODE + 3).contains(&c) => {
                 let mut s = set;
-                s.top = cmd == ID_TOP;
+                s.mode = (c - ID_MODE) as u32;
                 state::save(&s);
                 apply_settings();
             }
             ID_REFRESH => state::refresh_batteries(),
             ID_EXIT => {
-                let _ = DestroyWindow(h);
+                let _ = DestroyWindow(state::overlay());
             }
             _ => {}
         }
+    }
+}
+
+/// Ctrl+Alt+G: open the island on Gemini with the text box ready.
+fn ask_anywhere() {
+    let set = state::settings();
+    if !set.island() {
+        settings_win::open();
+        return;
+    }
+    if !gemini::has_key() {
+        open_island(Tab::Gemini);
+        return;
+    }
+    let open = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.pin_until = Some(Instant::now() + Duration::from_secs(4));
+        u.t >= 1.0 && u.tab == Tab::Gemini
+    });
+    if open {
+        open_ask();
+    } else {
+        UI.with(|u| u.borrow_mut().ask_after_open = true);
+        open_island(Tab::Gemini);
     }
 }
 
@@ -982,7 +1551,8 @@ pub fn apply_settings() {
         let mut u = u.borrow_mut();
         u.t = 0.0;
         u.target = 0.0;
-        u.hover_since = None;
+        u.isl_hover = None;
+        u.strip_hover = None;
     });
     unsafe {
         let _ = KillTimer(Some(h), T_ANIM);
@@ -998,22 +1568,24 @@ pub fn apply_settings() {
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         state::WM_APP_UPDATE => {
-            on_update(h);
+            on_update(state::overlay());
             render();
             settings_win::refresh();
         }
+        state::WM_APP_GEMINI => on_gemini(),
         state::WM_APP_TRAY => match lp.0 as u32 {
             WM_LBUTTONUP => settings_win::open(),
             WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(h),
             _ => {}
         },
         state::WM_APP_OPEN => settings_win::open(),
+        WM_HOTKEY if wp.0 as i32 == HOTKEY_ASK => ask_anywhere(),
         WM_COPYDATA => {
             let cds = &*(lp.0 as *const COPYDATASTRUCT);
             if cds.dwData == claude::MAGIC && !cds.lpData.is_null() {
                 let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                 if let Ok(s) = std::str::from_utf8(bytes) {
-                    on_claude(h, s);
+                    on_claude(state::overlay(), s);
                 }
             }
             return LRESULT(1);
@@ -1024,14 +1596,19 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if env() != UI.with(|u| u.borrow().env) {
                     render();
                 } else {
-                    let set = state::settings();
-                    update_visibility(&set);
+                    update_visibility();
+                }
+                let expired = UI.with(|u| u.borrow().pin_until.is_some_and(|p| Instant::now() >= p));
+                if expired {
+                    UI.with(|u| u.borrow_mut().pin_until = None);
+                    maybe_collapse();
                 }
             }
             T_ANIM => anim_step(h),
             T_PROGRESS => {
-                if state::STATE.lock().unwrap().media.as_ref().is_some_and(|m| m.playing) {
-                    render();
+                let playing = state::STATE.lock().unwrap().media.as_ref().is_some_and(|m| m.playing);
+                if playing && !UI.with(|u| u.borrow().face_on) {
+                    render_island_frame();
                 }
             }
             T_MARQUEE => {
@@ -1040,30 +1617,39 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = KillTimer(Some(h), T_MARQUEE);
                 }
             }
-            T_PULSE => render(),
+            T_FACE => render_island_frame(),
+            T_BLINK => {
+                if UI.with(|u| u.borrow().isl_vis) {
+                    UI.with(|u| u.borrow_mut().blink_until = Some(Instant::now() + Duration::from_millis(140)));
+                    render_island_frame();
+                }
+            }
             _ => {}
         },
         WM_MOUSEMOVE => on_hover(h),
         WM_MOUSELEAVE => on_leave(h),
-        WM_LBUTTONUP => on_click(lp),
+        WM_LBUTTONUP => on_click(h, lp),
         WM_MBUTTONUP => state::media_cmd(Cmd::Next),
-        WM_MOUSEWHEEL => {
-            let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
-            state::media_cmd(if delta < 0 { Cmd::Next } else { Cmd::Prev });
-        }
+        WM_MOUSEWHEEL => on_wheel(h, wp),
         WM_RBUTTONUP => show_menu(h),
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            tray::refresh_icon(h);
-            render();
+            if h == state::overlay() {
+                tray::refresh_icon(h);
+                render();
+            }
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_DESTROY => {
-            tray::remove(h);
-            PostQuitMessage(0);
+            if h == state::overlay() {
+                tray::remove(h);
+                PostQuitMessage(0);
+            }
         }
         m if m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-            tray::add(h);
-            render();
+            if h == state::overlay() {
+                tray::add(h);
+                render();
+            }
         }
         _ => return DefWindowProcW(h, msg, wp, lp),
     }
@@ -1072,9 +1658,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     // clicking the taskbar lifts it above us; lift ourselves back
-    if IsWindowVisible(state::overlay()).as_bool() {
-        raise();
-    }
+    raise();
 }
 
 pub fn run() {
@@ -1083,7 +1667,7 @@ pub fn run() {
         // one instance only; starting it again opens the settings
         let _guard = CreateMutexW(None, true, w!("Local\\SeritbarSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(other) = FindWindowW(class, PCWSTR::null()) {
+            if let Ok(other) = FindWindowW(class, w!("Seritbar")) {
                 let _ = PostMessageW(Some(other), state::WM_APP_OPEN, WPARAM(0), LPARAM(0));
             }
             return;
@@ -1100,44 +1684,53 @@ pub fn run() {
             ..Default::default()
         };
         RegisterClassW(&wc);
-        let Ok(h) = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            class,
-            w!("Seritbar"),
-            WS_POPUP,
-            0,
-            0,
-            1,
-            1,
-            None,
-            None,
-            Some(inst.into()),
-            None,
-        ) else {
-            return;
+        let make = |title: PCWSTR| {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                class,
+                title,
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(inst.into()),
+                None,
+            )
         };
+        // the strip window is the main one: tray icon, timers, hook messages
+        let Ok(h) = make(w!("Seritbar")) else { return };
+        let Ok(hi) = make(w!("Seritbar Ada")) else { return };
         state::OVERLAY.store(h.0 as isize, Ordering::Relaxed);
+        state::ISLAND.store(hi.0 as isize, Ordering::Relaxed);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
 
         tray::add(h);
         let _ = state::MEDIA_TX.set(media::spawn());
         let _ = state::BATT_TX.set(battery::spawn());
+        let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
 
-        // SERITBAR_PREVIEW=music|claude|devices starts with the island open,
-        // for screenshots and testing without a mouse
+        // SERITBAR_PREVIEW=home|music|claude|gemini|devices starts with the
+        // island open, for screenshots and testing without a mouse
         if let Ok(p) = std::env::var("SERITBAR_PREVIEW") {
             UI.with(|u| {
                 let mut u = u.borrow_mut();
                 u.t = 1.0;
                 u.target = 1.0;
+                u.pin_until = Some(Instant::now() + Duration::from_secs(3600));
                 u.tab = match p.as_str() {
+                    "music" => Tab::Music,
                     "claude" => Tab::Claude,
+                    "gemini" => Tab::Gemini,
                     "devices" => Tab::Devices,
-                    _ => Tab::Music,
+                    _ => Tab::Home,
                 };
             });
         }
         SetTimer(Some(h), T_LAYOUT, 2000, None);
+        SetTimer(Some(h), T_BLINK, 3700, None);
         let _hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -1154,8 +1747,12 @@ pub fn run() {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if input::pre_translate(&msg) {
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = DestroyWindow(hi);
     }
 }

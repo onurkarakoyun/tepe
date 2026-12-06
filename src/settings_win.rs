@@ -18,7 +18,11 @@ use crate::state;
 
 #[derive(Clone, Copy)]
 enum Act {
-    Mode(bool),
+    Mode(u32),
+    Lyrics,
+    GeminiKey,
+    GeminiGet,
+    GeminiRemove,
     Side(bool),
     Expand,
     Cover,
@@ -33,6 +37,8 @@ enum Act {
 
 thread_local! {
     static WIN: RefCell<Option<(HWND, Vec<(RECT, Act)>)>> = const { RefCell::new(None) };
+    /// (scroll offset, content height) in pixels
+    static SCROLL: RefCell<(i32, i32)> = const { RefCell::new((0, 0)) };
 }
 
 const BG: u32 = 0x202020;
@@ -52,7 +58,8 @@ pub fn refresh() {
 }
 
 enum Ctrl {
-    Seg([&'static str; 2], usize, [Act; 2]),
+    Seg(Vec<&'static str>, usize, Vec<Act>),
+    Button(&'static str, Act),
     Toggle(bool, Act),
     Info(String, u32),
 }
@@ -123,7 +130,8 @@ impl Painter<'_> {
         }
         let right = x + w - self.s(16);
         let ctrl_w = match r.ctrl {
-            Ctrl::Seg(..) => self.s(222),
+            Ctrl::Seg(ref l, ..) => self.s(if l.len() > 2 { 282 } else { 222 }),
+            Ctrl::Button(..) => self.s(150),
             Ctrl::Toggle(..) => self.s(124),
             Ctrl::Info(..) => self.s(170),
         };
@@ -138,14 +146,26 @@ impl Painter<'_> {
         }
         let cy = y + h / 2;
         match r.ctrl {
+            Ctrl::Button(text, act) => {
+                let (bw, bh) = (self.s(130), self.s(30));
+                let (bx, by) = (right - bw, cy - bh / 2);
+                let (xf, yf, rad) = (bx as f32, by as f32, self.sf(5.0));
+                self.c.fill_rrect(xf, yf, bw as f32, bh as f32, rad, 0x373737, a);
+                self.c.stroke_rrect(xf, yf, bw as f32, bh as f32, rad, 1.0, 0x4A4A4A, a);
+                self.c.text(bx, by, bw, bh, text, &self.f_sub, WHITE, a, Align::Center);
+                if r.enabled {
+                    self.hits.push((RECT { left: bx, top: by, right: bx + bw, bottom: by + bh }, act));
+                }
+            }
             Ctrl::Seg(labels, sel, acts) => {
-                let (sw, sh) = (self.s(210), self.s(32));
+                let n = labels.len() as i32;
+                let (sw, sh) = (self.s(if n > 2 { 270 } else { 210 }), self.s(32));
                 let sx = right - sw;
                 let sy = cy - sh / 2;
                 self.c.fill_rrect(sx as f32, sy as f32, sw as f32, sh as f32, self.sf(6.0), 0x1F1F1F, a);
                 self.c.stroke_rrect(sx as f32, sy as f32, sw as f32, sh as f32, self.sf(6.0), 1.0, 0x3C3C3C, a);
-                let half = sw / 2;
-                for i in 0..2 {
+                let half = sw / n;
+                for i in 0..labels.len() {
                     let hx = sx + half * i as i32;
                     if i == sel {
                         let p = self.s(3);
@@ -246,25 +266,29 @@ fn paint(c: &mut Canvas, dpi: u32) -> (i32, Vec<(RECT, Act)>) {
     let mut y = s(18);
     p.c.text(s(22), y, s(300), s(32), "Seritbar", &p.f_h1, WHITE, 1.0, Align::Left);
     y += s(32);
-    p.c.text(s(22), y, s(400), s(18), "Çalan şarkı ve kablosuz cihaz pilleri", &p.f_sub, WHITE, 0.6, Align::Left);
+    p.c.text(s(22), y, s(400), s(18), "Şarkı, piller, Claude Code ve Gemini", &p.f_sub, WHITE, 0.6, Align::Left);
     y += s(34);
 
     p.section(&mut y, "Görünüm");
     let mut side = row(
         "Görev çubuğundaki yeri",
         None,
-        Ctrl::Seg(["Saatin yanı", "Sol uç"], if set.bottom_right { 0 } else { 1 }, [Act::Side(true), Act::Side(false)]),
+        Ctrl::Seg(vec!["Saatin yanı", "Sol uç"], if set.bottom_right { 0 } else { 1 }, vec![Act::Side(true), Act::Side(false)]),
     );
-    side.enabled = !set.top;
-    let mut expand = row("Üzerine gelince büyüsün", Some("Ada; kontroller ve ilerleme çubuğu"), Ctrl::Toggle(set.expand, Act::Expand));
-    expand.enabled = set.top;
+    side.enabled = set.strip();
+    let mut expand = row("Üzerine gelince büyüsün", Some("Ada; şerit yalnız müzik ve pili gösterir"), Ctrl::Toggle(set.expand, Act::Expand));
+    expand.enabled = set.island();
     p.card(
         &mut y,
         vec![
             row(
                 "Nerede gösterilsin",
-                Some("Görev çubuğunda ya da ekranın üstünde"),
-                Ctrl::Seg(["Görev çubuğu", "Üstte ada"], set.top as usize, [Act::Mode(false), Act::Mode(true)]),
+                None,
+                Ctrl::Seg(
+                    vec!["Görev çubuğu", "Üstte ada", "İkisi birden"],
+                    set.mode as usize,
+                    vec![Act::Mode(0), Act::Mode(1), Act::Mode(2)],
+                ),
             ),
             side,
             expand,
@@ -277,6 +301,7 @@ fn paint(c: &mut Canvas, dpi: u32) -> (i32, Vec<(RECT, Act)>) {
         vec![
             row("Albüm kapağı", None, Ctrl::Toggle(set.cover, Act::Cover)),
             row("Pil seviyeleri", None, Ctrl::Toggle(set.batteries, Act::Batteries)),
+            row("Şarkı sözleri", Some("Adada; lrclib.net'ten şarkı adına göre bulunur"), Ctrl::Toggle(set.lyrics, Act::Lyrics)),
             row("Düşük pil bildirimi", Some("%15'in altına inince bir kez uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
         ],
     );
@@ -297,6 +322,21 @@ fn paint(c: &mut Canvas, dpi: u32) -> (i32, Vec<(RECT, Act)>) {
             ),
         ],
     );
+
+    p.section(&mut y, "Gemini");
+    let has = crate::gemini::has_key();
+    let mut grows = vec![row(
+        if has { "API anahtarı kayıtlı" } else { "API anahtarı" },
+        Some("Şifreli saklanır; yalnız soru sorunca kullanılır"),
+        Ctrl::Button(if has { "Değiştir" } else { "Anahtar ekle" }, Act::GeminiKey),
+    )];
+    if has {
+        grows.push(row("Anahtarı sil", None, Ctrl::Button("Sil", Act::GeminiRemove)));
+    } else {
+        grows.push(row("Ücretsiz anahtar al", Some("Google AI Studio açılır"), Ctrl::Button("Tarayıcıda aç", Act::GeminiGet)));
+    }
+    grows.push(row("Kısayol", Some("Her yerden Gemini'ye sor"), Ctrl::Info("Ctrl+Alt+G".into(), WHITE)));
+    p.card(&mut y, grows);
 
     p.section(&mut y, "Cihazlar");
     let rows: Vec<Row> = if batts.is_empty() {
@@ -326,7 +366,38 @@ fn paint(c: &mut Canvas, dpi: u32) -> (i32, Vec<(RECT, Act)>) {
 fn apply(h: HWND, a: Act) {
     let mut s = state::settings();
     match a {
-        Act::Mode(top) => s.top = top,
+        Act::Mode(m) => s.mode = m,
+        Act::Lyrics => s.lyrics = !s.lyrics,
+        Act::GeminiKey => {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(h, &mut r);
+            }
+            let dpi = unsafe { GetDpiForWindow(h) };
+            let k = |v: i32| v * dpi as i32 / 96;
+            let mid = (r.top + r.bottom) / 2;
+            let rect = RECT { left: r.left + k(24), top: mid - k(22), right: r.right - k(24), bottom: mid + k(22) };
+            crate::input::open(crate::input::Purpose::ApiKey, rect, dpi, Some(h));
+            return;
+        }
+        Act::GeminiGet => {
+            unsafe {
+                windows::Win32::UI::Shell::ShellExecuteW(
+                    Some(h),
+                    w!("open"),
+                    w!("https://aistudio.google.com/apikey"),
+                    windows::core::PCWSTR::null(),
+                    windows::core::PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+            return;
+        }
+        Act::GeminiRemove => {
+            crate::gemini::set_key("");
+            refresh();
+            return;
+        }
         Act::Side(right) => s.bottom_right = right,
         Act::Expand => s.expand = !s.expand,
         Act::Cover => s.cover = !s.cover,
@@ -367,7 +438,8 @@ fn apply(h: HWND, a: Act) {
 }
 
 fn hit(lp: LPARAM) -> Option<Act> {
-    let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+    let off = SCROLL.with(|s| s.borrow().0);
+    let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32 + off);
     WIN.with(|w| {
         w.borrow().as_ref().and_then(|(_, hits)| {
             hits.iter().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|h| h.1)
@@ -382,9 +454,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let hdc = BeginPaint(h, &mut ps);
             let mut rc = RECT::default();
             let _ = GetClientRect(h, &mut rc);
-            if let Some(mut c) = Canvas::new(rc.right, rc.bottom) {
-                let (_, hits) = paint(&mut c, GetDpiForWindow(h));
-                c.blit(hdc);
+            let dpi = GetDpiForWindow(h);
+            let full = Canvas::new(1, 1).map_or(rc.bottom, |mut p| paint(&mut p, dpi).0).max(rc.bottom);
+            let off = SCROLL.with(|s| {
+                let mut s = s.borrow_mut();
+                s.1 = full;
+                s.0 = s.0.clamp(0, full - rc.bottom);
+                s.0
+            });
+            if let Some(mut c) = Canvas::new(rc.right, full) {
+                let (_, hits) = paint(&mut c, dpi);
+                c.blit_from(hdc, off, rc.right, rc.bottom);
                 WIN.with(|w| {
                     if let Some(st) = &mut *w.borrow_mut() {
                         st.1 = hits;
@@ -395,6 +475,12 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            SCROLL.with(|s| s.borrow_mut().0 -= delta * 60 * GetDpiForWindow(h) as i32 / 96 / 120);
+            let _ = InvalidateRect(Some(h), None, false);
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             if let Some(a) = hit(lp) {
                 apply(h, a);
@@ -464,7 +550,11 @@ pub fn open() {
             paint(&mut probe, dpi).0
         };
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let mut r = RECT { left: 0, top: 0, right: s(WIDTH), bottom: height };
+        let mut wa = RECT::default();
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let max_h = ((wa.bottom - wa.top) * 88 / 100).max(s(300));
+        SCROLL.with(|sc| *sc.borrow_mut() = (0, height));
+        let mut r = RECT { left: 0, top: 0, right: s(WIDTH), bottom: height.min(max_h) };
         let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
         let (ww, wh) = (r.right - r.left, r.bottom - r.top);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
