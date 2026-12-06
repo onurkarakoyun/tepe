@@ -910,7 +910,11 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let hh = si(16);
         // header: date left, time right, in small caps
         let date = upper(&format!("{} {:02} {}", DAYS[lt.wDayOfWeek as usize % 7], lt.wDay, MONTHS[(lt.wMonth as usize + 11) % 12]));
-        c.text(ex + pad, hy, si(200), hh, &date, &f.label, WHITE, ae * 0.55, Align::Left);
+        let date = match extras::weather_text() {
+            Some(w) => format!("{date}  /  {}", upper(&w)),
+            None => date,
+        };
+        c.text(ex + pad, hy, si(320), hh, &date, &f.label, WHITE, ae * 0.55, Align::Left);
         let clock = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
         c.text(ex + ew - pad - si(80), hy, si(80), hh, &clock, &f.label, WHITE, ae * 0.75, Align::Right);
 
@@ -1388,7 +1392,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     for (i, clip) in clips.iter().enumerate().skip(start).take(per) {
                         let y = mt + (i - start) as i32 * rh;
                         card(&mut c, ml, y, mw, rh - si(4), sf(9.0), ae);
-                        let one: String = clip.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let one: String = clip.chars().take(300).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
                         c.text(ml + si(12), y, mw - si(110), rh - si(4), &one, &f.body, WHITE, ae * 0.9, Align::Left);
                         let (lbl, a2) = if flash == Some(i) { ("Kopyalandı", 1.0) } else { ("Kopyala", 0.45) };
                         c.text(mr - si(96), y, si(86), rh - si(4), lbl, &f.label, WHITE, ae * a2, Align::Right);
@@ -2437,6 +2441,7 @@ pub fn run() {
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = EPOCH.set(Instant::now());
+        crate::crash::install();
         state::migrate();
         claude::refresh_hook_path();
 
@@ -2478,6 +2483,7 @@ pub fn run() {
         sysmon::spawn();
         voice::spawn();
         extras::spawn_calendar();
+        extras::spawn_weather();
         extras::watch_clipboard(h);
         let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
         let _ = RegisterHotKey(Some(h), HOTKEY_TALK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);

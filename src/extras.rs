@@ -536,3 +536,50 @@ fn occurrences(d0: i64, rrule: Option<&str>, from: i64, to: i64) -> Vec<i64> {
     }
     out
 }
+
+// ---- weather ----------------------------------------------------------------
+// Open-Meteo (no key). Only the coordinates of the district are sent.
+
+/// Bağcılar, İstanbul
+const LAT: &str = "41.039";
+const LON: &str = "28.857";
+
+/// (°C, WMO weather code)
+pub static WEATHER: Mutex<Option<(f32, u32)>> = Mutex::new(None);
+
+pub fn weather_text() -> Option<String> {
+    let (t, code) = (*WEATHER.lock().unwrap())?;
+    let sky = match code {
+        0 => "Açık",
+        1 | 2 => "Parçalı bulutlu",
+        3 => "Kapalı",
+        45 | 48 => "Sisli",
+        51..=57 => "Çisenti",
+        61..=67 => "Yağmurlu",
+        71..=77 => "Karlı",
+        80..=82 => "Sağanak",
+        85 | 86 => "Kar sağanağı",
+        95..=99 => "Fırtına",
+        _ => "",
+    };
+    Some(format!("{:.0}° {sky}", t).trim().to_string())
+}
+
+pub fn spawn_weather() {
+    std::thread::spawn(|| loop {
+        if !state::paused() {
+            let path = format!("/v1/forecast?latitude={LAT}&longitude={LON}&current=temperature_2m,weather_code&timezone=auto");
+            if let Ok((200, body)) = crate::http::request("GET", "api.open-meteo.com", &path, "", &[]) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                    let t = v["current"]["temperature_2m"].as_f64();
+                    let c = v["current"]["weather_code"].as_u64();
+                    if let (Some(t), Some(c)) = (t, c) {
+                        *WEATHER.lock().unwrap() = Some((t as f32, c as u32));
+                        state::post(state::WM_APP_UPDATE);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(30 * 60));
+    });
+}

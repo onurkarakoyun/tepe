@@ -4,6 +4,7 @@ mod battery;
 mod canvas;
 mod extras;
 mod claude;
+mod crash;
 mod gemini;
 mod hid;
 mod http;

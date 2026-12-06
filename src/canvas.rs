@@ -305,7 +305,7 @@ impl Canvas {
 
     /// Height that word-wrapped text needs at width `w`.
     pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {
-        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut t = utf16_capped(s);
         let mut r = RECT { left: 0, top: 0, right: w, bottom: 0 };
         unsafe {
             SelectObject(self.mdc, f.0.into());
@@ -330,7 +330,7 @@ impl Canvas {
                 m[(row * cw + x0) as usize..(row * cw + x1) as usize].fill(0);
             }
         }
-        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut t = utf16_capped(s);
         let mut r = RECT { left: x, top: y - scroll, right: x + w, bottom: y - scroll + 100_000 };
         unsafe {
             SelectObject(self.mdc, f.0.into());
@@ -364,7 +364,7 @@ impl Canvas {
     }
 
     pub fn measure(&self, s: &str, f: &Font) -> i32 {
-        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut t = utf16_capped(s);
         let mut r = RECT::default();
         unsafe {
             SelectObject(self.mdc, f.0.into());
@@ -392,7 +392,7 @@ impl Canvas {
             Align::Center => DT_CENTER,
             Align::Right => DT_RIGHT,
         };
-        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut t = utf16_capped(s);
         let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
         unsafe {
             SelectObject(self.mdc, f.0.into());
@@ -430,7 +430,7 @@ impl Canvas {
                 m[(row * cw + cx0) as usize..(row * cw + cx1) as usize].fill(0);
             }
         }
-        let mut t: Vec<u16> = s.encode_utf16().collect();
+        let mut t = utf16_capped(s);
         let mut r = RECT { left: tx, top: y, right: tx + tw, bottom: y + h };
         unsafe {
             SelectObject(self.mdc, f.0.into());
@@ -502,4 +502,19 @@ impl Canvas {
             icon
         }
     }
+}
+
+/// GDI's DrawText misbehaves on huge strings (a pasted log, a whole file from
+/// the clipboard), so nothing longer than a screenful is ever handed to it.
+fn utf16_capped(s: &str) -> Vec<u16> {
+    const MAX: usize = 4000;
+    let mut t: Vec<u16> = s.encode_utf16().take(MAX).collect();
+    if t.len() == MAX {
+        // never end on half of a surrogate pair
+        if t.last().is_some_and(|c| (0xD800..0xDC00).contains(c)) {
+            t.pop();
+        }
+        t.push('…' as u16);
+    }
+    t
 }
