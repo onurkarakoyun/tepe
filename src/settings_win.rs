@@ -358,18 +358,18 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         3 => {
             let has = crate::extras::has_calendar();
             let mut rows = vec![row(
-                if has { "Takvim bağlı" } else { "Telefondaki takvim" },
-                Some("Gizli iCal adresi şifreli saklanır; 15 dakikada bir güncellenir"),
-                Ctrl::Button(if has { "Değiştir" } else { "Bağlantı ekle" }, Act::Calendar),
+                "1. Google Takvim ayarlarını aç",
+                Some("Soldan takvimini seç › en altta \"iCal biçimindeki gizli adres\" › kopyala"),
+                Ctrl::Button("Tarayıcıda aç", Act::CalendarHelp),
             )];
+            rows.push(row(
+                if has { "Takvim bağlı" } else { "2. Bağlantıyı ekle" },
+                Some("Adresi kopyaladıysan tek tıkla eklenir; şifreli saklanır"),
+                Ctrl::Button(if has { "Değiştir" } else { "Panodan ekle" }, Act::Calendar),
+            ));
             if has {
                 rows.push(row("Takvim bağlantısını kaldır", None, Ctrl::Button("Kaldır", Act::CalendarRemove)));
             }
-            rows.push(row(
-                "Google Takvim'de adres nerede?",
-                Some("Ayarlar › takvimin adı › \"iCal biçimindeki gizli adres\""),
-                Ctrl::Button("Tarayıcıda aç", Act::CalendarHelp),
-            ));
             rows.push(row(
                 "Samsung telefon",
                 Some("Samsung Takvim'de etkinlikleri Google hesabındaki takvime kaydet"),
@@ -488,6 +488,12 @@ fn apply(h: HWND, a: Act) {
             return;
         }
         Act::Calendar => {
+            // copied from the browser already: one click is enough
+            if let Some(u) = crate::extras::clipboard_text(h).filter(|u| crate::extras::looks_like_ical(u)) {
+                crate::extras::set_calendar_url(&u);
+                refresh();
+                return;
+            }
             let mut r = RECT::default();
             unsafe {
                 let _ = GetWindowRect(h, &mut r);
@@ -509,7 +515,7 @@ fn apply(h: HWND, a: Act) {
                 windows::Win32::UI::Shell::ShellExecuteW(
                     Some(h),
                     w!("open"),
-                    w!("https://support.google.com/calendar/answer/37648"),
+                    w!("https://calendar.google.com/calendar/r/settings"),
                     windows::core::PCWSTR::null(),
                     windows::core::PCWSTR::null(),
                     SW_SHOWNORMAL,

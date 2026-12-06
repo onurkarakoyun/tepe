@@ -105,9 +105,28 @@ pub fn on_clipboard(h: HWND) {
     if format_present(w!("ExcludeClipboardContentFromMonitorProcessing")) || format_present(w!("CanIncludeInClipboardHistory")) {
         return;
     }
+    let Some(t) = clipboard_text(h) else { return };
+    // a secret calendar link is a key, not something to keep in a list
+    if t.trim().is_empty() || looks_like_ical(&t) {
+        return;
+    }
+    let mut c = CLIPS.lock().unwrap();
+    c.retain(|x| *x != t);
+    c.insert(0, t);
+    c.truncate(20);
+}
+
+pub fn looks_like_ical(s: &str) -> bool {
+    let s = s.trim();
+    (s.starts_with("https://") || s.starts_with("webcal://"))
+        && !s.contains(char::is_whitespace)
+        && (s.contains("/ical/") || s.ends_with(".ics") || s.contains("caldav") || s.starts_with("webcal://"))
+}
+
+pub fn clipboard_text(h: HWND) -> Option<String> {
     let text = unsafe {
         if OpenClipboard(Some(h)).is_err() {
-            return;
+            return None;
         }
         let mut s = None;
         if let Ok(d) = GetClipboardData(CF_UNICODETEXT) {
@@ -125,14 +144,7 @@ pub fn on_clipboard(h: HWND) {
         let _ = CloseClipboard();
         s
     };
-    let Some(t) = text else { return };
-    if t.trim().is_empty() {
-        return;
-    }
-    let mut c = CLIPS.lock().unwrap();
-    c.retain(|x| *x != t);
-    c.insert(0, t);
-    c.truncate(20);
+    text
 }
 
 pub fn copy(h: HWND, text: &str) {

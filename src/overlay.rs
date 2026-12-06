@@ -174,6 +174,8 @@ struct Ui {
     tab: Tab,
     face_on: bool,
     blink_until: Option<Instant>,
+    /// a little idle animation of the eyes and when it started
+    gesture: Option<(Gesture, Instant)>,
     wink_until: Option<Instant>,
     pin_until: Option<Instant>,
     ask_after_open: bool,
@@ -212,6 +214,7 @@ impl Default for Ui {
             tab: Tab::Home,
             face_on: false,
             blink_until: None,
+            gesture: None,
             wink_until: None,
             pin_until: None,
             ask_after_open: false,
@@ -560,6 +563,88 @@ fn mood(media: Option<&Media>, busy: Option<CState>) -> Mood {
     }
 }
 
+/// Little things Nova does now and then while nothing else is going on.
+#[derive(Clone, Copy, PartialEq)]
+enum Gesture {
+    LookAround,
+    LookUp,
+    Roll,
+    Bounce,
+    Shake,
+    Surprised,
+    Sleepy,
+    Wink,
+    Happy,
+    Squint,
+    Love,
+}
+
+const GESTURES: [Gesture; 11] = [
+    Gesture::LookAround,
+    Gesture::LookUp,
+    Gesture::Roll,
+    Gesture::Bounce,
+    Gesture::Shake,
+    Gesture::Surprised,
+    Gesture::Sleepy,
+    Gesture::Wink,
+    Gesture::Happy,
+    Gesture::Squint,
+    Gesture::Love,
+];
+
+impl Gesture {
+    fn secs(self) -> f32 {
+        match self {
+            Gesture::LookAround => 2.4,
+            Gesture::Roll => 1.6,
+            Gesture::Sleepy => 2.0,
+            Gesture::Love => 1.8,
+            _ => 1.3,
+        }
+    }
+}
+
+/// A cheap random number from the clock (xorshift).
+fn rand(n: usize) -> usize {
+    use std::sync::atomic::AtomicU64;
+    static S: AtomicU64 = AtomicU64::new(0);
+    let mut x = S.load(Ordering::Relaxed);
+    if x == 0 {
+        x = now_filetime() as u64 | 1;
+    }
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    S.store(x, Ordering::Relaxed);
+    (x % n as u64) as usize
+}
+
+/// The running gesture and its progress 0..1, if any.
+fn gesture_now() -> Option<(Gesture, f32)> {
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        let (g, at) = u.gesture?;
+        let k = at.elapsed().as_secs_f32() / g.secs();
+        if k >= 1.0 {
+            u.gesture = None;
+            return None;
+        }
+        Some((g, k))
+    })
+}
+
+/// A heart made of two round lobes and two thick strokes to the tip.
+fn heart(c: &mut Canvas, x: f32, y: f32, s: f32, col: u32, a: f32) {
+    let r = s * 0.34;
+    for side in [-1.0f32, 1.0] {
+        let lx = x + side * r * 1.05;
+        let ly = y - r * 0.4;
+        c.fill_rrect(lx - r, ly - r, r * 2.0, r * 2.0, r, col, a);
+        c.line(lx, ly, x, y + s * 0.62, r * 1.8, col, a);
+    }
+}
+
 /// Two glowing eyes; the notch itself is the head.
 fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fonts) {
     let t = secs();
@@ -595,14 +680,62 @@ fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fon
         Mood::Talk => (3.0 * u, (4.4 + 1.6 * (0.5 + 0.5 * (t * 11.0).sin())) * u),
         _ => (3.0 * u, 5.6 * u),
     };
+    // idle gestures only while Nova has nothing else to show
+    let g = gesture_now().filter(|_| matches!(md, Mood::Calm | Mood::Music));
+    let mut ew = ew;
+    let (mut g_happy, mut g_wink, mut g_squint, mut g_love) = (false, false, false, false);
+    if let Some((g, k)) = g {
+        let tau = std::f32::consts::TAU;
+        let e = (k * std::f32::consts::PI).sin(); // 0 → 1 → 0
+        let on = e > 0.25;
+        match g {
+            Gesture::LookAround => {
+                ox += (k * tau).sin() * 3.0 * u;
+                oy -= e * 0.6 * u;
+            }
+            Gesture::LookUp => {
+                oy -= e * 2.2 * u;
+                ox += e * 1.2 * u;
+            }
+            Gesture::Roll => {
+                ox += (k * tau).sin() * 2.2 * u * e.max(0.4);
+                oy -= (k * tau).cos() * 2.2 * u * e.max(0.4);
+            }
+            Gesture::Bounce => oy -= (k * 3.0 * std::f32::consts::PI).sin().abs() * 2.6 * u * (1.0 - k),
+            Gesture::Shake => ox += (k * 3.0 * tau).sin() * 1.8 * u * e,
+            Gesture::Surprised => {
+                ew *= 1.0 + 0.45 * e;
+                eh *= 1.0 + 0.2 * e;
+            }
+            Gesture::Sleepy => eh *= 1.0 - 0.7 * e,
+            Gesture::Wink => g_wink = on,
+            Gesture::Happy => g_happy = on,
+            Gesture::Squint => g_squint = on,
+            Gesture::Love => g_love = on,
+        }
+    }
     if blink && !matches!(md, Mood::Listen(_) | Mood::Talk) {
         eh = 0.9 * u;
     }
     for (i, side) in [-1.0f32, 1.0].iter().enumerate() {
         let ex = cx + side * gap + ox;
         let ey = cy + oy;
+        if g_love {
+            c.glow(ex - ew, ey - eh, ew * 2.0, eh * 2.0, ew, 3.2 * u, 0xFF5C8A, a * 0.28);
+            let beat = 1.0 + 0.12 * (t * 9.0).sin();
+            heart(c, ex, ey - 0.6 * u, 4.2 * u * beat, 0xFF7AA2, a);
+            continue;
+        }
         c.glow(ex - ew, ey - eh, ew * 2.0, eh * 2.0, ew, 3.2 * u, glow, a * 0.22);
-        let happy = md == Mood::Happy || (wink && i == 1);
+        if g_squint {
+            // > <
+            let k = 2.0 * u;
+            let dir = if i == 0 { 1.0 } else { -1.0 };
+            c.line(ex - dir * k, ey - k, ex + dir * k * 0.6, ey, 1.4 * u, col, a);
+            c.line(ex + dir * k * 0.6, ey, ex - dir * k, ey + k, 1.4 * u, col, a);
+            continue;
+        }
+        let happy = md == Mood::Happy || g_happy || ((wink || g_wink) && i == 1);
         if happy {
             let k = 2.3 * u;
             c.line(ex - k, ey + 0.8 * u, ex, ey - 1.4 * u, 1.5 * u, col, a);
@@ -1449,7 +1582,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let blinking = UI.with(|u| {
         let u = u.borrow();
         let now = Instant::now();
-        u.blink_until.is_some_and(|b| now < b) || u.wink_until.is_some_and(|b| now < b)
+        u.blink_until.is_some_and(|b| now < b) || u.wink_until.is_some_and(|b| now < b) || u.gesture.is_some()
     });
     let need = blinking || !matches!(md_face, Mood::Calm | Mood::Sleep | Mood::Happy) || rim.is_some();
     set_face_timer(need);
@@ -2362,7 +2495,19 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             T_FACE => render_island_frame(),
             T_BLINK => {
                 if UI.with(|u| u.borrow().isl_vis) {
-                    UI.with(|u| u.borrow_mut().blink_until = Some(Instant::now() + Duration::from_millis(140)));
+                    // now and then a little gesture instead of a blink
+                    // TEPE_GESTURE=0..10 repeats one of them (testing)
+                    let forced = std::env::var("TEPE_GESTURE").ok().and_then(|v| v.parse::<usize>().ok());
+                    let gesture = forced.is_some() || rand(100) < 30;
+                    UI.with(|u| {
+                        let mut u = u.borrow_mut();
+                        if gesture && u.gesture.is_none() {
+                            let pick = forced.unwrap_or_else(|| rand(GESTURES.len())).min(GESTURES.len() - 1);
+                            u.gesture = Some((GESTURES[pick], Instant::now()));
+                        } else {
+                            u.blink_until = Some(Instant::now() + Duration::from_millis(140));
+                        }
+                    });
                     render_island_frame();
                 }
             }
