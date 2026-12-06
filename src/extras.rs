@@ -2,7 +2,7 @@
 //! clipboard history, quick notes and the user's calendar (iCal link).
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
@@ -14,7 +14,7 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 
-use crate::state::{self, KEY};
+use crate::state::{self, Cover, KEY};
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -84,7 +84,100 @@ pub fn timer_finished() -> bool {
 // ---- clipboard history ------------------------------------------------------
 
 /// Newest first; kept in memory only, never written to disk.
-pub static CLIPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+pub static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
+
+#[derive(Clone)]
+pub enum Clip {
+    Text(String),
+    Image(Arc<ClipImage>),
+}
+
+pub struct ClipImage {
+    pub w: u32,
+    pub h: u32,
+    /// a small square preview
+    pub thumb: Cover,
+    /// the CF_DIB bytes, to put it back on the clipboard
+    dib: Vec<u8>,
+    hash: u64,
+}
+
+const CF_DIB: u32 = 8;
+/// images are big: keep only a few, and none over this size
+const MAX_IMAGES: usize = 4;
+const MAX_DIB: usize = 40 << 20;
+const THUMB: usize = 64;
+
+fn hash(b: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64 ^ b.len() as u64;
+    for &x in b.iter().step_by(61) {
+        h = (h ^ x as u64).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Center-cropped square thumbnail of a 24/32-bit DIB.
+fn thumbnail(dib: &[u8]) -> Option<(u32, u32, Cover)> {
+    let u32_at = |o: usize| dib.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let hdr = u32_at(0)? as usize;
+    let w = u32_at(4)? as i32;
+    let h = u32_at(8)? as i32;
+    let bpp = u16::from_le_bytes([*dib.get(14)?, *dib.get(15)?]) as usize;
+    let comp = u32_at(16)?;
+    if w <= 0 || h == 0 || !(bpp == 24 || bpp == 32) || !(comp == 0 || comp == 3) {
+        return None;
+    }
+    let off = hdr + if comp == 3 && hdr == 40 { 12 } else { 0 };
+    let (w, ah) = (w as usize, h.unsigned_abs() as usize);
+    let stride = (w * bpp).div_ceil(32) * 4;
+    if dib.len() < off + stride * ah {
+        return None;
+    }
+    let px = &dib[off..];
+    let bytes = bpp / 8;
+    // many apps leave alpha at 0 in clipboard bitmaps: then it's opaque
+    let alpha = bpp == 32 && (0..ah).step_by((ah / 16).max(1)).any(|y| (0..w).step_by((w / 16).max(1)).any(|x| px[y * stride + x * 4 + 3] != 0));
+    let side = w.min(ah);
+    let (x0, y0) = ((w - side) / 2, (ah - side) / 2);
+    let n = THUMB;
+    let mut out = Vec::with_capacity(n * n);
+    for ty in 0..n {
+        let sy = y0 + ty * side / n;
+        let row = if h > 0 { ah - 1 - sy } else { sy };
+        for tx in 0..n {
+            let sx = x0 + tx * side / n;
+            let p = &px[row * stride + sx * bytes..];
+            let a = if alpha { p[3] as u32 } else { 255 };
+            let pm = |c: u8| c as u32 * a / 255;
+            out.push((a << 24) | (pm(p[2]) << 16) | (pm(p[1]) << 8) | pm(p[0]));
+        }
+    }
+    Some((w as u32, ah as u32, Cover { n, px: out, accent: 0xFFFFFF }))
+}
+
+fn clipboard_image(h: HWND) -> Option<ClipImage> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_DIB).is_err() || OpenClipboard(Some(h)).is_err() {
+            return None;
+        }
+        let mut dib = None;
+        if let Ok(d) = GetClipboardData(CF_DIB) {
+            let g = HGLOBAL(d.0);
+            let size = GlobalSize(g);
+            let p = GlobalLock(g) as *const u8;
+            if !p.is_null() {
+                if size > 0 && size <= MAX_DIB {
+                    dib = Some(std::slice::from_raw_parts(p, size).to_vec());
+                }
+                let _ = GlobalUnlock(g);
+            }
+        }
+        let _ = CloseClipboard();
+        let dib = dib?;
+        let (w, hh, thumb) = thumbnail(&dib)?;
+        Some(ClipImage { w, h: hh, thumb, hash: hash(&dib), dib })
+    }
+}
 
 pub fn watch_clipboard(h: HWND) {
     unsafe {
@@ -105,15 +198,58 @@ pub fn on_clipboard(h: HWND) {
     if format_present(w!("ExcludeClipboardContentFromMonitorProcessing")) || format_present(w!("CanIncludeInClipboardHistory")) {
         return;
     }
-    let Some(t) = clipboard_text(h) else { return };
-    // a secret calendar link is a key, not something to keep in a list
-    if t.trim().is_empty() || looks_like_ical(&t) {
-        return;
-    }
+    let clip = match clipboard_text(h) {
+        Some(t) => {
+            // a secret calendar link is a key, not something to keep in a list
+            if t.trim().is_empty() || looks_like_ical(&t) {
+                return;
+            }
+            Clip::Text(t)
+        }
+        None => match clipboard_image(h) {
+            Some(img) => Clip::Image(Arc::new(img)),
+            None => return,
+        },
+    };
     let mut c = CLIPS.lock().unwrap();
-    c.retain(|x| *x != t);
-    c.insert(0, t);
+    c.retain(|x| match (x, &clip) {
+        (Clip::Text(a), Clip::Text(b)) => a != b,
+        (Clip::Image(a), Clip::Image(b)) => a.hash != b.hash,
+        _ => true,
+    });
+    c.insert(0, clip);
     c.truncate(20);
+    // drop the oldest pictures beyond the few we keep
+    let mut seen = 0;
+    c.retain(|x| match x {
+        Clip::Image(_) => {
+            seen += 1;
+            seen <= MAX_IMAGES
+        }
+        _ => true,
+    });
+}
+
+/// Puts a remembered text or picture back on the clipboard.
+pub fn copy_clip(h: HWND, clip: &Clip) {
+    match clip {
+        Clip::Text(t) => copy(h, t),
+        Clip::Image(img) => unsafe {
+            if OpenClipboard(Some(h)).is_err() {
+                return;
+            }
+            let _ = EmptyClipboard();
+            if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, img.dib.len()) {
+                let p = GlobalLock(g) as *mut u8;
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(img.dib.as_ptr(), p, img.dib.len());
+                    let _ = GlobalUnlock(g);
+                    let _ = SetClipboardData(CF_DIB, Some(HANDLE(g.0)));
+                }
+            }
+            let _ = CloseClipboard();
+        },
+    }
 }
 
 pub fn looks_like_ical(s: &str) -> bool {
@@ -215,31 +351,74 @@ pub struct Event {
     /// minutes after midnight, None for all-day events
     pub min: Option<i32>,
     pub title: String,
+    /// which linked calendar it came from (for its color)
+    pub cal: usize,
 }
 
 pub static EVENTS: Mutex<Option<Vec<Event>>> = Mutex::new(None);
 pub static CAL_ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// Per linked calendar: its name (X-WR-CALNAME) or why it failed.
+pub static CAL_INFO: Mutex<Vec<Result<String, String>>> = Mutex::new(Vec::new());
+
+/// Google's public calendar of Turkish holidays: no secret, anyone can add it.
+pub const HOLIDAYS_TR: &str = "https://calendar.google.com/calendar/ical/tr.turkish%23holiday%40group.v.calendar.google.com/public/basic.ics";
+
+pub const CAL_COLORS: [u32; 6] = [0xF7B08C, 0x8AB4F8, 0x81C995, 0xF28B82, 0xFDD663, 0xC58AF9];
 
 fn blob(v: &[u8]) -> CRYPT_INTEGER_BLOB {
     CRYPT_INTEGER_BLOB { cbData: v.len() as u32, pbData: v.as_ptr() as *mut u8 }
 }
 
-/// The secret iCal address works like a password, so it is kept encrypted.
-pub fn set_calendar_url(u: &str) {
-    let u = u.trim();
+/// Secret iCal addresses work like passwords, so the list is kept encrypted
+/// (one address per line).
+fn save_urls(urls: &[String]) {
     unsafe {
-        if u.is_empty() {
+        if urls.is_empty() {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, w!("CalendarUrl"));
             *EVENTS.lock().unwrap() = None;
+            *CAL_ERROR.lock().unwrap() = None;
+            CAL_INFO.lock().unwrap().clear();
             return;
         }
+        let joined = urls.join("\n");
         let mut out = CRYPT_INTEGER_BLOB::default();
-        if CryptProtectData(&blob(u.as_bytes()), w!("Tepe"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_ok() {
+        if CryptProtectData(&blob(joined.as_bytes()), w!("Tepe"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_ok() {
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("CalendarUrl"), REG_BINARY.0, Some(out.pbData as *const c_void), out.cbData);
             let _ = LocalFree(Some(HLOCAL(out.pbData as *mut c_void)));
         }
     }
     refresh_calendar();
+}
+
+pub fn calendar_urls() -> Vec<String> {
+    calendar_url().map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// Adds one more calendar (an empty string removes them all).
+pub fn set_calendar_url(u: &str) {
+    let u = u.trim().replace("webcal://", "https://");
+    if u.is_empty() {
+        save_urls(&[]);
+        return;
+    }
+    let mut urls = calendar_urls();
+    if !urls.contains(&u) {
+        urls.push(u);
+    }
+    save_urls(&urls);
+}
+
+pub fn remove_calendar(i: usize) {
+    let mut urls = calendar_urls();
+    if i < urls.len() {
+        urls.remove(i);
+        CAL_INFO.lock().unwrap().clear();
+        save_urls(&urls);
+    }
+}
+
+pub fn has_holidays() -> bool {
+    calendar_urls().iter().any(|u| u == HOLIDAYS_TR)
 }
 
 fn calendar_url() -> Option<String> {
@@ -283,15 +462,28 @@ pub fn spawn_calendar() {
     *WAKE.lock().unwrap() = Some(tx);
     std::thread::spawn(move || loop {
         if !state::paused() {
-            if let Some(url) = calendar_url() {
-                let r = fetch(&url);
-                match r {
-                    Ok(ev) => {
-                        *EVENTS.lock().unwrap() = Some(ev);
-                        *CAL_ERROR.lock().unwrap() = None;
+            let urls = calendar_urls();
+            if !urls.is_empty() {
+                let mut all = Vec::new();
+                let mut info = Vec::new();
+                for (i, url) in urls.iter().enumerate() {
+                    match fetch(url) {
+                        Ok((mut ev, name)) => {
+                            ev.iter_mut().for_each(|e| e.cal = i);
+                            all.extend(ev);
+                            info.push(Ok(name.unwrap_or_else(|| format!("Takvim {}", i + 1))));
+                        }
+                        Err(e) => info.push(Err(e)),
                     }
-                    Err(e) => *CAL_ERROR.lock().unwrap() = Some(e),
                 }
+                all.sort_by_key(|e| (e.day, e.min.unwrap_or(-1)));
+                all.truncate(40);
+                // one broken link shouldn't hide the others
+                let first_err = info.iter().find_map(|r| r.as_ref().err().cloned());
+                let ok = info.iter().any(|r| r.is_ok());
+                *EVENTS.lock().unwrap() = Some(all);
+                *CAL_ERROR.lock().unwrap() = if ok { None } else { first_err };
+                *CAL_INFO.lock().unwrap() = info;
                 state::post(state::WM_APP_UPDATE);
             }
         }
@@ -301,7 +493,7 @@ pub fn spawn_calendar() {
     });
 }
 
-fn fetch(url: &str) -> Result<Vec<Event>, String> {
+fn fetch(url: &str) -> Result<(Vec<Event>, Option<String>), String> {
     let u = url.trim();
     let rest = u
         .strip_prefix("https://")
@@ -319,7 +511,12 @@ fn fetch(url: &str) -> Result<Vec<Event>, String> {
     if !body.contains("BEGIN:VCALENDAR") {
         return Err("Bu adres bir iCal takvimi değil".into());
     }
-    Ok(upcoming(&body))
+    let name = body
+        .lines()
+        .find_map(|l| l.strip_prefix("X-WR-CALNAME:"))
+        .map(|n| unescape(n.trim()))
+        .filter(|n| !n.is_empty());
+    Ok((upcoming(&body), name))
 }
 
 // civil date <-> days since 1970-01-01 (Howard Hinnant's algorithms)
@@ -439,7 +636,7 @@ fn upcoming(ics: &str) -> Vec<Event> {
                 }
                 let past = d < now_day || (d == now_day && m0.is_some_and(|m| m + 60 < now_min));
                 if !past {
-                    out.push(Event { day: d, min: m0, title: t.clone() });
+                    out.push(Event { day: d, min: m0, title: t.clone(), cal: 0 });
                 }
             }
             continue;

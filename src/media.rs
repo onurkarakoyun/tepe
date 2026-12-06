@@ -26,6 +26,8 @@ pub enum Cmd {
     Toggle,
     Next,
     Prev,
+    /// jump to this position (100 ns ticks)
+    Seek(i64),
 }
 
 pub fn spawn() -> Sender<Cmd> {
@@ -77,10 +79,15 @@ fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>) -> Result<()> {
                     let op = match cmd {
                         Cmd::Toggle => s.TryTogglePlayPauseAsync(),
                         Cmd::Next => s.TrySkipNextAsync(),
+                        Cmd::Seek(p) => s.TryChangePlaybackPositionAsync(p),
                         _ => s.TrySkipPreviousAsync(),
                     };
                     if let Ok(op) = op {
                         let _ = op.join();
+                    }
+                    if matches!(cmd, Cmd::Seek(_)) {
+                        std::thread::sleep(Duration::from_millis(150));
+                        refresh(&mgr, &mut cs);
                     }
                 }
             }
@@ -143,7 +150,8 @@ fn refresh(mgr: &Manager, cs: &mut CoverState) {
             end = t.EndTime().map(|v| v.Duration).unwrap_or(0);
             updated = t.LastUpdatedTime().map(|v| v.UniversalTime).unwrap_or(0);
         }
-        Some((Media { title, artist, playing: is_playing(&s), pos, end, updated }, p))
+        let app = s.SourceAppUserModelId().map(|a| a.to_string_lossy()).unwrap_or_default();
+        Some((Media { title, artist, playing: is_playing(&s), pos, end, updated, app }, p))
     });
 
     match found {

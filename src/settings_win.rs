@@ -21,12 +21,16 @@ use crate::state;
 enum Act {
     Page(usize),
     Mode(u32),
+    Accent(u32),
+    Size(u32),
+    Gestures,
     Lyrics,
     GeminiKey,
     GeminiGet,
     GeminiRemove,
     Calendar,
-    CalendarRemove,
+    CalendarDel(usize),
+    Holidays,
     CalendarHelp,
     Wake,
     Speak,
@@ -93,6 +97,15 @@ struct Row {
     enabled: bool,
 }
 
+/// width of a segmented control, at 96 dpi
+fn seg_w(n: usize) -> i32 {
+    match n {
+        0..=2 => 220,
+        3 => 290,
+        _ => 390,
+    }
+}
+
 fn row(label: &str, sub: Option<&'static str>, ctrl: Ctrl) -> Row {
     Row { icon: None, label: label.to_string(), sub, ctrl, enabled: true }
 }
@@ -148,7 +161,7 @@ impl Painter<'_> {
         }
         let right = x + w - self.s(18);
         let ctrl_w = match r.ctrl {
-            Ctrl::Seg(ref l, ..) => self.s(if l.len() > 2 { 300 } else { 230 }),
+            Ctrl::Seg(ref l, ..) => self.s(seg_w(l.len()) + 10),
             Ctrl::Button(..) => self.s(150),
             Ctrl::Toggle(..) => self.s(124),
             Ctrl::Info(ref t, _) if t.is_empty() => 0,
@@ -178,7 +191,7 @@ impl Painter<'_> {
             }
             Ctrl::Seg(labels, sel, acts) => {
                 let n = labels.len() as i32;
-                let (sw, sh) = (self.s(if n > 2 { 290 } else { 220 }), self.s(32));
+                let (sw, sh) = (self.s(seg_w(n as usize)), self.s(32));
                 let sx = right - sw;
                 let sy = cy - sh / 2;
                 self.c.fill_rrect(sx as f32, sy as f32, sw as f32, sh as f32, self.sf(6.0), 0x1F1F1F, a);
@@ -345,6 +358,24 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                     expand,
                 ],
             );
+            let mut accent = row(
+                "Vurgu rengi",
+                None,
+                Ctrl::Seg(
+                    vec!["Kapak", "Windows", "Turuncu", "Mavi", "Yeşil", "Pembe"],
+                    set.accent as usize,
+                    (0..6).map(Act::Accent).collect(),
+                ),
+            );
+            accent.enabled = set.island();
+            let mut size = row(
+                "Ada boyutu",
+                None,
+                Ctrl::Seg(vec!["Küçük", "Normal", "Büyük"], set.size as usize, vec![Act::Size(0), Act::Size(1), Act::Size(2)]),
+            );
+            size.enabled = set.island();
+            let gest = row("Göz animasyonları", Some("Nova arada etrafa bakar, göz kırpar, kalp olur"), Ctrl::Toggle(set.gestures, Act::Gestures));
+            p.card(&mut y, vec![accent, size, gest]);
         }
         1 => p.card(
             &mut y,
@@ -356,26 +387,44 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             ],
         ),
         3 => {
-            let has = crate::extras::has_calendar();
-            let mut rows = vec![row(
-                "1. Google Takvim ayarlarını aç",
-                Some("Soldan takvimini seç › en altta \"iCal biçimindeki gizli adres\" › kopyala"),
-                Ctrl::Button("Tarayıcıda aç", Act::CalendarHelp),
-            )];
-            rows.push(row(
-                if has { "Takvim bağlı" } else { "2. Bağlantıyı ekle" },
-                Some("Adresi kopyaladıysan tek tıkla eklenir; şifreli saklanır"),
-                Ctrl::Button(if has { "Değiştir" } else { "Panodan ekle" }, Act::Calendar),
-            ));
-            if has {
-                rows.push(row("Takvim bağlantısını kaldır", None, Ctrl::Button("Kaldır", Act::CalendarRemove)));
+            use crate::extras;
+            let urls = extras::calendar_urls();
+            let info = extras::CAL_INFO.lock().unwrap().clone();
+            let mut rows = vec![
+                row(
+                    "1. Google Takvim ayarlarını aç",
+                    Some("Soldan bir takvim seç › en altta \"iCal biçimindeki gizli adres\" › kopyala"),
+                    Ctrl::Button("Tarayıcıda aç", Act::CalendarHelp),
+                ),
+                row(
+                    "2. Kopyaladığın takvimi ekle",
+                    Some("Her takvimin (Aile, Görevler…) adresi ayrı; her biri için tekrarla"),
+                    Ctrl::Button("Panodan ekle", Act::Calendar),
+                ),
+                row("Türkiye'deki tatiller", None, Ctrl::Toggle(extras::has_holidays(), Act::Holidays)),
+            ];
+            let mut n = 0;
+            for (i, u) in urls.iter().enumerate() {
+                if u == extras::HOLIDAYS_TR {
+                    continue;
+                }
+                n += 1;
+                let label = match info.get(i) {
+                    Some(Ok(name)) => name.clone(),
+                    Some(Err(e)) => format!("Takvim {} · {e}", n),
+                    None => format!("Takvim {}", n),
+                };
+                let mut r = row(&label, None, Ctrl::Button("Kaldır", Act::CalendarDel(i)));
+                r.icon = Some("\u{E787}");
+                rows.push(r);
             }
-            rows.push(row(
-                "Samsung telefon",
-                Some("Samsung Takvim'de etkinlikleri Google hesabındaki takvime kaydet"),
-                Ctrl::Info(String::new(), WHITE),
-            ));
-            rows.push(row("iPhone (iCloud)", Some("Takvim › takvimi paylaş › Herkese açık takvim › bağlantıyı kopyala"), Ctrl::Info(String::new(), WHITE)));
+            if urls.is_empty() {
+                rows.push(row(
+                    "Samsung telefon",
+                    Some("Samsung Takvim'de etkinlikleri Google hesabındaki takvime kaydet"),
+                    Ctrl::Info(String::new(), WHITE),
+                ));
+            }
             p.card(&mut y, rows);
         }
         2 => {
@@ -458,6 +507,9 @@ fn apply(h: HWND, a: Act) {
             return;
         }
         Act::Mode(m) => s.mode = m,
+        Act::Accent(a) => s.accent = a,
+        Act::Size(z) => s.size = z,
+        Act::Gestures => s.gestures = !s.gestures,
         Act::Lyrics => s.lyrics = !s.lyrics,
         Act::Wake => s.wake = !s.wake,
         Act::Speak => s.speak = !s.speak,
@@ -505,8 +557,17 @@ fn apply(h: HWND, a: Act) {
             crate::input::open(crate::input::Purpose::Calendar, rect, dpi, Some(h));
             return;
         }
-        Act::CalendarRemove => {
-            crate::extras::set_calendar_url("");
+        Act::CalendarDel(i) => {
+            crate::extras::remove_calendar(i);
+            refresh();
+            return;
+        }
+        Act::Holidays => {
+            let ex = &crate::extras::HOLIDAYS_TR.to_string();
+            match crate::extras::calendar_urls().iter().position(|u| u == ex) {
+                Some(i) => crate::extras::remove_calendar(i),
+                None => crate::extras::set_calendar_url(ex),
+            }
             refresh();
             return;
         }

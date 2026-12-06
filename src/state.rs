@@ -19,6 +19,7 @@ pub const WM_APP_OPEN: u32 = WM_APP + 3;
 pub const WM_APP_GEMINI: u32 = WM_APP + 4;
 pub const WM_APP_SYS: u32 = WM_APP + 5;
 pub const WM_APP_VOICE: u32 = WM_APP + 6;
+pub const WM_APP_AUDIO: u32 = WM_APP + 7;
 
 /// The app's name, and its little character's.
 pub const APP: &str = "Tepe";
@@ -47,6 +48,8 @@ pub struct Media {
     pub pos: i64,
     pub end: i64,
     pub updated: i64,
+    /// the player's app id (Spotify.exe, MSEdge, ...) to find its volume
+    pub app: String,
 }
 
 pub struct State {
@@ -187,6 +190,28 @@ pub struct Settings {
     pub wake: bool,
     /// read Gemini's answers aloud
     pub speak: bool,
+    /// 0: from the album art, 1: Windows accent, 2..: ACCENTS
+    pub accent: u32,
+    /// island size: 0 small, 1 normal, 2 large
+    pub size: u32,
+    /// little idle animations of the eyes
+    pub gestures: bool,
+}
+
+pub const ACCENTS: [u32; 4] = [0xF7B08C, 0x8AB4F8, 0x81C995, 0xF48FB1];
+
+impl Settings {
+    /// The island's accent color, given the album art's one.
+    pub fn accent_color(&self, cover: Option<u32>) -> u32 {
+        match self.accent {
+            0 => cover.unwrap_or_else(accent),
+            1 => accent(),
+            n => ACCENTS[(n as usize - 2).min(ACCENTS.len() - 1)],
+        }
+    }
+    pub fn scale(&self) -> u32 {
+        [88, 100, 115][self.size.min(2) as usize]
+    }
 }
 
 impl Settings {
@@ -214,11 +239,17 @@ pub fn settings() -> Settings {
         game_hide: g(w!("GameHide"), true),
         wake: g(w!("Wake"), false),
         speak: g(w!("Speak"), true),
+        accent: reg_dword(KEY, w!("Accent")).unwrap_or(0).min(1 + ACCENTS.len() as u32),
+        size: reg_dword(KEY, w!("Size")).unwrap_or(1).min(2),
+        gestures: g(w!("Gestures"), true),
     }
 }
 
 pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("Mode"), s.mode);
+    set_reg_dword(KEY, w!("Accent"), s.accent);
+    set_reg_dword(KEY, w!("Size"), s.size);
+    set_reg_dword(KEY, w!("Gestures"), s.gestures as u32);
     for (n, v) in [
         (w!("Position"), s.bottom_right),
         (w!("Cover"), s.cover),

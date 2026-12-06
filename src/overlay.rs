@@ -33,7 +33,7 @@ use crate::input::{self, Purpose};
 use crate::media::{self, Cmd};
 use crate::state::{self, Cover, Media, Settings};
 use crate::voice::{self, VState};
-use crate::{extras, lyrics, settings_win, sysmon, tray};
+use crate::{audio, extras, lyrics, settings_win, sysmon, tray};
 
 pub const ICON_MOUSE: &str = "\u{E962}";
 pub const ICON_HEADSET: &str = "\u{E7F6}";
@@ -53,6 +53,8 @@ const ICON_GEAR: &str = "\u{E713}";
 const ICON_MIC: &str = "\u{E720}";
 const ICON_SEND: &str = "\u{E724}";
 const ICON_CLEAR: &str = "\u{E894}";
+const ICON_VOL: &str = "\u{E767}";
+const ICON_MUTE: &str = "\u{E74F}";
 const SYM_CLAUDE: &str = "\u{2733}";
 const SYM_GEMINI: &str = "\u{2726}";
 
@@ -158,6 +160,11 @@ enum Hit {
     Copy(usize),
     NoteAdd,
     NoteDel(usize),
+    /// click on the song's timeline: position from x within the rect
+    Seek,
+    /// volume bar: true for the song's app, false for the PC
+    Vol(bool),
+    Mute,
 }
 
 struct Ui {
@@ -899,6 +906,8 @@ fn card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: f32, a: f32) {
 type Tile<'a> = (&'a str, String, String, f32, Option<&'a std::collections::VecDeque<f32>>, u32);
 
 fn render_island(h: HWND, e: &Env) -> bool {
+    // the chosen island size scales everything drawn in it
+    let e = &Env { dpi: e.dpi * e.set.scale() / 100, ..*e };
     let si = |v: i32| v * e.dpi as i32 / 96;
     let sf = |v: f32| v * e.dpi as f32 / 96.0;
     let (media, cover, batts) = snapshot();
@@ -969,7 +978,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let pxi = side;
     let pwi = pw as i32;
 
-    let accent = cover.as_ref().map_or_else(state::accent, |c| c.accent);
+    let accent = e.set.accent_color(cover.as_ref().map(|c| c.accent));
     let rim = match busy {
         Some(CState::Permission) => Some(0xF29D2E),
         Some(CState::Working) => Some(0xD9663E),
@@ -1171,7 +1180,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let rw = mr - rx;
                     scroll_text(&mut c, rx, mt, rw, si(24), &md.title, &f.title_big, WHITE, ae, e.dpi);
                     scroll_text(&mut c, rx, mt + si(24), rw, si(18), &md.artist, &f.sub, WHITE, ae * 0.65, e.dpi);
-                    let ctl_y = mt + si(50);
+                    let ctl_y = mt + si(44);
                     let bh2 = si(30);
                     let mut bx = rx - si(6);
                     let play = if md.playing { ICON_PAUSE } else { ICON_PLAY };
@@ -1184,18 +1193,47 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         hits.push((RECT { left: bx, top: ctl_y, right: bx + bw, bottom: ctl_y + bh2 }, Hit::Media(cmd)));
                         bx += bw + si(2);
                     }
+                    // volume: the song's app and the whole PC
+                    let lv = *audio::LEVELS.lock().unwrap();
+                    let vx0 = bx + si(12);
+                    let vw = ((mr - vx0) - si(12)) / 2;
+                    let bars = [(true, ICON_MUSIC, lv.app), (false, if lv.muted { ICON_MUTE } else { ICON_VOL }, Some(if lv.muted { 0.0 } else { lv.master }))];
+                    for (k, (app, icon, val)) in bars.into_iter().enumerate() {
+                        let x = vx0 + k as i32 * (vw + si(12));
+                        let ic = si(20);
+                        c.text(x, ctl_y, ic, bh2, icon, &f.icon, WHITE, ae * 0.7, Align::Center);
+                        if !app {
+                            hits.push((RECT { left: x, top: ctl_y, right: x + ic, bottom: ctl_y + bh2 }, Hit::Mute));
+                        }
+                        let (x1, w1) = (x + ic + si(6), vw - ic - si(6));
+                        let yb = (ctl_y + bh2 / 2) as f32 - sf(2.0);
+                        c.fill_rrect(x1 as f32, yb, w1 as f32, sf(4.0), sf(2.0), WHITE, 0.16 * ae);
+                        match val {
+                            Some(v) => {
+                                let fw = w1 as f32 * v.clamp(0.0, 1.0);
+                                c.fill_rrect(x1 as f32, yb, fw, sf(4.0), sf(2.0), WHITE, 0.85 * ae);
+                                c.fill_rrect(x1 as f32 + fw - sf(5.0), yb - sf(3.0), sf(10.0), sf(10.0), sf(5.0), WHITE, ae);
+                                hits.push((RECT { left: x1 - si(4), top: ctl_y, right: x1 + w1 + si(4), bottom: ctl_y + bh2 }, Hit::Vol(app)));
+                            }
+                            None => c.text(x1, ctl_y, w1, bh2, "—", &f.small, WHITE, ae * 0.35, Align::Center),
+                        }
+                    }
+                    // timeline: click anywhere on it to jump there
+                    let tl_y = ctl_y + bh2 + si(4);
                     if md.end > 0 {
                         let frac = position(md) as f32 / md.end as f32;
-                        let tx0 = bx + si(10);
-                        let pw2 = mr - tx0;
-                        let py = (ctl_y + si(8)) as f32;
+                        let tw0 = si(40);
+                        let tx0 = rx + tw0;
+                        let pw2 = mr - tw0 - tx0;
+                        let py = (tl_y + si(6)) as f32;
                         c.fill_rrect(tx0 as f32, py, pw2 as f32, sf(4.0), sf(2.0), WHITE, 0.16 * ae);
                         c.fill_rrect(tx0 as f32, py, pw2 as f32 * frac.clamp(0.0, 1.0), sf(4.0), sf(2.0), lerp_color(accent, WHITE, 0.2), ae);
-                        c.text(tx0, ctl_y + si(14), si(50), si(14), &fmt_time(position(md)), &f.small, WHITE, ae * 0.5, Align::Left);
-                        c.text(mr - si(50), ctl_y + si(14), si(50), si(14), &fmt_time(md.end), &f.small, WHITE, ae * 0.5, Align::Right);
+                        c.text(rx, tl_y, tw0 - si(6), si(16), &fmt_time(position(md)), &f.small, WHITE, ae * 0.5, Align::Left);
+                        c.text(mr - tw0 + si(6), tl_y, tw0 - si(6), si(16), &fmt_time(md.end), &f.small, WHITE, ae * 0.5, Align::Right);
+                        hits.push((RECT { left: tx0, top: tl_y - si(4), right: tx0 + pw2, bottom: tl_y + si(16) }, Hit::Seek));
                     }
                     // lyrics, big and readable
-                    let ly = mt + cs + si(10);
+                    let ly = tl_y + si(20);
                     if e.set.lyrics {
                         match lyrics::at(position(md)) {
                             Some((cur, next)) => {
@@ -1488,6 +1526,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             for (i, evt) in ev.iter().skip(start).take(per).enumerate() {
                                 let y = mt + i as i32 * rh;
                                 card(&mut c, ml, y, mw, rh - si(4), sf(9.0), ae);
+                                let cc = extras::CAL_COLORS[evt.cal % extras::CAL_COLORS.len()];
+                                c.fill_rrect((ml + si(4)) as f32, (y + si(8)) as f32, sf(3.0), (rh - si(20)) as f32, sf(1.5), cc, ae);
                                 let dl = match evt.day - today {
                                     0 => "Bugün".to_string(),
                                     1 => "Yarın".to_string(),
@@ -1511,7 +1551,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let clips = extras::CLIPS.lock().unwrap().clone();
                 if clips.is_empty() {
                     c.text(ml, mt + si(30), mw, si(22), "Henüz bir şey kopyalanmadı", &f.title, WHITE, ae * 0.85, Align::Left);
-                    c.text(ml, mt + si(52), mw, si(18), "Kopyaladığın yazılar burada birikir; tıklayınca yeniden kopyalanır.", &f.sub, WHITE, ae * 0.45, Align::Left);
+                    c.text(ml, mt + si(52), mw, si(18), "Kopyaladığın yazılar ve resimler burada birikir; tıklayınca yeniden kopyalanır.", &f.sub, WHITE, ae * 0.45, Align::Left);
                     c.text(ml, mt + si(70), mw, si(18), "Yalnız bellekte tutulur, şifre yöneticilerininkiler alınmaz.", &f.sub, WHITE, ae * 0.45, Align::Left);
                 } else {
                     let rh = si(34);
@@ -1522,8 +1562,18 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     for (i, clip) in clips.iter().enumerate().skip(start).take(per) {
                         let y = mt + (i - start) as i32 * rh;
                         card(&mut c, ml, y, mw, rh - si(4), sf(9.0), ae);
-                        let one: String = clip.chars().take(300).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-                        c.text(ml + si(12), y, mw - si(110), rh - si(4), &one, &f.body, WHITE, ae * 0.9, Align::Left);
+                        match clip {
+                            extras::Clip::Text(t) => {
+                                let one: String = t.chars().take(300).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+                                c.text(ml + si(12), y, mw - si(110), rh - si(4), &one, &f.body, WHITE, ae * 0.9, Align::Left);
+                            }
+                            extras::Clip::Image(img) => {
+                                let ts = rh - si(10);
+                                c.image(&img.thumb, (ml + si(6)) as f32, (y + si(3)) as f32, ts as f32, sf(5.0), ae);
+                                let lbl = format!("Resim · {}×{}", img.w, img.h);
+                                c.text(ml + si(14) + ts, y, mw - si(120) - ts, rh - si(4), &lbl, &f.body, WHITE, ae * 0.9, Align::Left);
+                            }
+                        }
                         let (lbl, a2) = if flash == Some(i) { ("Kopyalandı", 1.0) } else { ("Kopyala", 0.45) };
                         c.text(mr - si(96), y, si(86), rh - si(4), lbl, &f.label, WHITE, ae * a2, Align::Right);
                         hits.push((RECT { left: ml, top: y, right: mr, bottom: y + rh - si(4) }, Hit::Copy(i)));
@@ -1574,6 +1624,13 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
     // sample system usage only while someone looks at it
     sysmon::WANT.store(ae > 0.0 && tab == Tab::System, Ordering::Relaxed);
+    let want_audio = ae > 0.0 && tab == Tab::Music;
+    if want_audio && !audio::WANT.swap(true, Ordering::Relaxed) {
+        audio::refresh();
+    }
+    if !want_audio {
+        audio::WANT.store(false, Ordering::Relaxed);
+    }
 
     // keep the face alive while something is going on
     let blinking = UI.with(|u| {
@@ -2200,12 +2257,31 @@ fn on_click(h: HWND, lp: LPARAM) {
         state::media_cmd(Cmd::Toggle);
         return;
     }
-    let hit = UI.with(|u| {
+    let found = UI.with(|u| {
         let u = u.borrow();
-        u.hits.iter().find(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom).map(|h| h.1)
+        u.hits.iter().find(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom).copied()
     });
+    let hit = found.map(|f| f.1);
+    // where along a bar the click landed, 0..1
+    let frac = found.map_or(0.0, |(r, _)| ((pt.x - r.left) as f32 / (r.right - r.left).max(1) as f32).clamp(0.0, 1.0));
     match hit {
         Some(Hit::Media(cmd)) => state::media_cmd(cmd),
+        Some(Hit::Seek) => {
+            let end = state::STATE.lock().unwrap().media.as_ref().map_or(0, |m| m.end);
+            if end > 0 {
+                state::media_cmd(Cmd::Seek((end as f64 * frac as f64) as i64));
+            }
+        }
+        Some(Hit::Vol(app)) => {
+            // the bar has a few px of slack on each side
+            let v = ((frac - 0.02) / 0.96).clamp(0.0, 1.0);
+            if app {
+                audio::set_app(v);
+            } else {
+                audio::set_master(v);
+            }
+        }
+        Some(Hit::Mute) => audio::toggle_mute(),
         Some(Hit::Tab(tab)) => {
             input::close();
             UI.with(|u| {
@@ -2250,7 +2326,7 @@ fn on_click(h: HWND, lp: LPARAM) {
         Some(Hit::Copy(i)) => {
             let clip = extras::CLIPS.lock().unwrap().get(i).cloned();
             if let Some(t) = clip {
-                extras::copy(state::overlay(), &t);
+                extras::copy_clip(state::overlay(), &t);
                 UI.with(|u| u.borrow_mut().copied_at = Some((0, Instant::now())));
                 UI.with(|u| u.borrow_mut().list_scroll = 0);
                 unsafe {
@@ -2284,6 +2360,26 @@ fn on_wheel(h: HWND, wp: WPARAM) {
             let u = u.borrow();
             matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes) && u.t >= 1.0
         });
+    let music = h == state::island()
+        && UI.with(|u| {
+            let u = u.borrow();
+            u.tab == Tab::Music && u.t >= 1.0
+        });
+    if music {
+        // over the PC bar: speakers; anywhere else: the song's app
+        let mut pt = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        let pc = UI.with(|u| {
+            let u = u.borrow();
+            let (x, y) = (pt.x - u.isl_origin.x, pt.y - u.isl_origin.y);
+            u.hits.iter().any(|(r, k)| matches!(k, Hit::Vol(false) | Hit::Mute) && x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        });
+        let has_app = audio::LEVELS.lock().unwrap().app.is_some();
+        audio::nudge(!pc && has_app, if delta < 0 { -0.05 } else { 0.05 });
+        return;
+    }
     if list {
         UI.with(|u| {
             let mut u = u.borrow_mut();
@@ -2440,6 +2536,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             on_gemini();
             settings_win::refresh();
         }
+        state::WM_APP_AUDIO => {
+            if UI.with(|u| u.borrow().tab == Tab::Music) {
+                render_island_frame();
+            }
+        }
         state::WM_APP_SYS => {
             if UI.with(|u| u.borrow().tab == Tab::System) {
                 render_island_frame();
@@ -2498,7 +2599,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     // now and then a little gesture instead of a blink
                     // TEPE_GESTURE=0..10 repeats one of them (testing)
                     let forced = std::env::var("TEPE_GESTURE").ok().and_then(|v| v.parse::<usize>().ok());
-                    let gesture = forced.is_some() || rand(100) < 30;
+                    let gesture = forced.is_some() || (state::settings().gestures && rand(100) < 30);
                     UI.with(|u| {
                         let mut u = u.borrow_mut();
                         if gesture && u.gesture.is_none() {
@@ -2632,6 +2733,7 @@ pub fn run() {
         sysmon::spawn();
         voice::spawn();
         extras::spawn_calendar();
+        audio::spawn();
         extras::spawn_weather();
         extras::watch_clipboard(h);
         let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
