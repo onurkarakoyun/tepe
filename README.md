@@ -17,9 +17,11 @@ Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalış
 - **Ada:** ekranın üst kenarına yapışık çentik, içinde Nova'nın iki gözü. Müzikte sallanır, Claude çalışırken bakınır, arada göz kırpar, etrafa bakar, kalp olur. Üzerine gelince açılır; küçükken tıklamalar arkasına geçer.
   - Başlıkta tarih, hava durumu, **bilgisayarın sesi** (sürüklenebilir) ve saat.
   - **Genel**, **Müzik** (kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler), **Claude**, **Nova** (Gemini sohbeti), **Sayaç**, **Takvim** (aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri), **Pano** (yazı ve resim geçmişi, tek tek silme), **Notlar**, **Araçlar**, **Sistem**, **Cihazlar**.
-- **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`.
+- **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`. İkinci sayfada: ekran kaydı (Game Bar), ping, çeviri ve AI işlemleri (özetle, düzelt, resmîleştir, kısalt, açıkla; sonuç panoya), uygulama bazlı ses karıştırıcı, Steam ve Epic oyun kütüphanesi, günlük AI kullanımı, AI sohbet.
+- **Futbol:** seçilen liglerin ve favori takımların canlı skorları; gol, başlama ve maç sonu bildirimleri (ESPN, anahtar gerekmez).
 - **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
 - **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri.
+- **Tepe görev çubuğu (isteğe bağlı):** Windows'unkinin yerine geçer. Solda müzik ve piller, ortada Başlat, arama, sabitlenmiş ve açık uygulamalar (etkin olan turuncu çerçeveli), sağda ağ, ses, pil ve saat. Windows'un çubuğu yalnızca gizlenir; ayar kapanınca, Tepe kapanınca ya da çökerse geri gelir. `^` düğmesi gizli simgeler için Windows çubuğunu 12 saniye gösterir.
 - **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
 - **Claude Code durumu:** hook'lar üzerinden.
 - **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
@@ -62,7 +64,7 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 
 ### Hata ayıklama
 
-- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|system|devices`: ada o sekmede açık başlar.
+- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|tools2|mixer|games|ai|football|system|devices`: ada o sekmede açık başlar.
 - `TEPE_SETTINGS_PAGE=0..6`: ayarlar o sayfada açılır.
 - `TEPE_ASK="soru"`: açılışta Nova'ya soru gönderir.
 - `TEPE_GESTURE=0..10`: göz animasyonlarından birini tekrarlar.

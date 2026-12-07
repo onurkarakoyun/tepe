@@ -24,8 +24,12 @@ enum Act {
     Accent(u32),
     Size(u32),
     Gestures,
+    CustomBar,
     ClipMem(u32),
     Monitor(u32),
+    League(u32),
+    AllGoals,
+    Teams,
     Lyrics,
     GeminiKey,
     GeminiGet,
@@ -64,13 +68,14 @@ const HEIGHT: i32 = 560;
 const SIDE_W: i32 = 220;
 
 /// (icon, title, subtitle)
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 8] = [
     ("\u{E790}", "Görünüm", "Tepe nerede ve nasıl görünsün"),
     ("\u{E8D6}", "İçerik", "Kapak, sözler ve pil bilgileri"),
     ("\u{E99A}", "Asistan", "Nova: Gemini ile çalışan sesli asistan"),
     ("\u{E787}", "Takvim", "Telefonundaki takvimi adada gör"),
     ("\u{E943}", "Claude Code", "Claude'un ne yaptığını adada gör"),
     ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
+    ("\u{E909}", "Futbol", "Takip ettiğin lig ve takımların canlı skorları"),
     ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
 ];
 
@@ -89,6 +94,8 @@ enum Ctrl {
     Button(&'static str, Act),
     Toggle(bool, Act),
     Info(String, u32),
+    /// several on/off pills that wrap: (name, on, action)
+    Chips(Vec<(&'static str, bool, Act)>),
 }
 
 struct Row {
@@ -97,6 +104,8 @@ struct Row {
     sub: Option<&'static str>,
     ctrl: Ctrl,
     enabled: bool,
+    /// fixed height at 96 dpi (0: from the subtitle)
+    h: i32,
 }
 
 /// width of a segmented control, at 96 dpi
@@ -109,7 +118,7 @@ fn seg_w(n: usize) -> i32 {
 }
 
 fn row(label: &str, sub: Option<&'static str>, ctrl: Ctrl) -> Row {
-    Row { icon: None, label: label.to_string(), sub, ctrl, enabled: true }
+    Row { icon: None, label: label.to_string(), sub, ctrl, enabled: true, h: 0 }
 }
 
 struct Painter<'a> {
@@ -138,7 +147,7 @@ impl Painter<'_> {
 
     fn card(&mut self, y: &mut i32, rows: Vec<Row>) {
         let (x, w) = (self.x0, self.w);
-        let heights: Vec<i32> = rows.iter().map(|r| self.s(if r.sub.is_some() { 64 } else { 52 })).collect();
+        let heights: Vec<i32> = rows.iter().map(|r| self.s(if r.h > 0 { r.h } else if r.sub.is_some() { 64 } else { 52 })).collect();
         let total: i32 = heights.iter().sum::<i32>() + (rows.len() as i32 - 1);
         self.c.fill_rrect(x as f32, *y as f32, w as f32, total as f32, self.sf(8.0), CARD, 1.0);
         self.c.stroke_rrect(x as f32, *y as f32, w as f32, total as f32, self.sf(8.0), 1.0, 0x000000, 0.25);
@@ -166,6 +175,7 @@ impl Painter<'_> {
             Ctrl::Seg(ref l, ..) => self.s(seg_w(l.len()) + 10),
             Ctrl::Button(..) => self.s(150),
             Ctrl::Toggle(..) => self.s(124),
+            Ctrl::Chips(..) => self.s(410),
             Ctrl::Info(ref t, _) if t.is_empty() => 0,
             Ctrl::Info(ref t, _) => self.c.measure(t, &self.f_label) + self.s(16),
         };
@@ -232,6 +242,43 @@ impl Painter<'_> {
                 self.c.text(tx - self.s(70), y, self.s(60), h, state_txt, &self.f_sub, WHITE, a * 0.7, Align::Right);
                 if r.enabled {
                     self.hits.push((RECT { left: x, top: y, right: x + w, bottom: y + h }, act));
+                }
+            }
+            Ctrl::Chips(chips) => {
+                let (ph, gap) = (self.s(26), self.s(6));
+                let x0 = right - self.s(410);
+                let lines = {
+                    // lay out first to center the block vertically
+                    let (mut x, mut n) = (x0, 1);
+                    for (name, ..) in &chips {
+                        let pw = self.c.measure(name, &self.f_sub) + self.s(22);
+                        if x + pw > right {
+                            x = x0;
+                            n += 1;
+                        }
+                        x += pw + gap;
+                    }
+                    n
+                };
+                let (mut x, mut py) = (x0, y + (h - (lines * ph + (lines - 1) * gap)) / 2);
+                for (name, on, act) in chips {
+                    let pw = self.c.measure(name, &self.f_sub) + self.s(22);
+                    if x + pw > right {
+                        x = x0;
+                        py += ph + gap;
+                    }
+                    let (xf, yf) = (x as f32, py as f32);
+                    if on {
+                        self.c.fill_rrect(xf, yf, pw as f32, ph as f32, ph as f32 / 2.0, self.accent, a);
+                    } else {
+                        self.c.fill_rrect(xf, yf, pw as f32, ph as f32, ph as f32 / 2.0, 0x1F1F1F, a);
+                        self.c.stroke_rrect(xf, yf, pw as f32, ph as f32, ph as f32 / 2.0, 1.0, 0x3C3C3C, a);
+                    }
+                    self.c.text(x, py, pw, ph, name, &self.f_sub, if on { 0x000000 } else { WHITE }, a, Align::Center);
+                    if r.enabled {
+                        self.hits.push((RECT { left: x, top: py, right: x + pw, bottom: py + ph }, act));
+                    }
+                    x += pw + gap;
                 }
             }
             Ctrl::Info(text, color) => {
@@ -387,6 +434,14 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             size.enabled = set.island();
             let gest = row("Göz animasyonları", None, Ctrl::Toggle(set.gestures, Act::Gestures));
             p.card(&mut y, vec![accent, size, gest]);
+            p.card(
+                &mut y,
+                vec![row(
+                    "Tepe görev çubuğu",
+                    Some("Windows'unkinin yerine: solda müzik ve pil, ortada Başlat ve uygulamalar"),
+                    Ctrl::Toggle(set.custom_bar, Act::CustomBar),
+                )],
+            );
         }
         1 => p.card(
             &mut y,
@@ -486,11 +541,32 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                     .iter()
                     .map(|b| {
                         let (t, c) = battery_text(b);
-                        Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true }
+                        Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true, h: 0 }
                     })
                     .collect()
             };
             p.card(&mut y, rows);
+        }
+        6 => {
+            use crate::football;
+            let teams = football::teams();
+            let mut fav = row(
+                &if teams.is_empty() { "Favori takım yok".to_string() } else { teams.join(", ") },
+                Some("Bu takımların golü, maç başı ve maç sonu bildirilir"),
+                Ctrl::Button("Takımları düzenle", Act::Teams),
+            );
+            fav.icon = Some("\u{E734}");
+            let chips = football::LEAGUES.iter().enumerate().map(|(i, l)| (l.1, set.leagues & (1 << i) != 0, Act::League(i as u32))).collect();
+            let mut leagues = row("Ligler", None, Ctrl::Chips(chips));
+            leagues.h = 132;
+            p.card(
+                &mut y,
+                vec![
+                    fav,
+                    leagues,
+                    row("Bu liglerdeki tüm golleri bildir", None, Ctrl::Toggle(set.all_goals, Act::AllGoals)),
+                ],
+            );
         }
         _ => {
             p.card(
@@ -526,8 +602,23 @@ fn apply(h: HWND, a: Act) {
         Act::Accent(a) => s.accent = a,
         Act::Size(z) => s.size = z,
         Act::Gestures => s.gestures = !s.gestures,
+        Act::CustomBar => s.custom_bar = !s.custom_bar,
         Act::ClipMem(m) => s.clip_mem = m,
         Act::Monitor(m) => s.monitor = m,
+        Act::League(i) => s.leagues ^= 1 << i,
+        Act::AllGoals => s.all_goals = !s.all_goals,
+        Act::Teams => {
+            let mut r = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(h, &mut r);
+            }
+            let dpi = unsafe { GetDpiForWindow(h) };
+            let k = |v: i32| v * dpi as i32 / 96;
+            let mid = (r.top + r.bottom) / 2;
+            let rect = RECT { left: r.left + k(SIDE_W + 28), top: mid - k(22), right: r.right - k(28), bottom: mid + k(22) };
+            crate::input::open(crate::input::Purpose::Teams, rect, dpi, Some(h));
+            return;
+        }
         Act::Lyrics => s.lyrics = !s.lyrics,
         Act::Wake => s.wake = !s.wake,
         Act::Speak => s.speak = !s.speak,
@@ -642,7 +733,11 @@ fn apply(h: HWND, a: Act) {
             return;
         }
     }
+    let leagues_changed = s.leagues != state::settings().leagues;
     state::save(&s);
+    if leagues_changed {
+        crate::football::refresh();
+    }
     overlay::apply_settings();
 }
 

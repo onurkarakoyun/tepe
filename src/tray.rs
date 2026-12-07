@@ -105,6 +105,18 @@ pub fn balloon(h: HWND, title: &str, text: &str) {
     }
 }
 
+/// A plain notification (no warning sign), e.g. a goal.
+pub fn notify(h: HWND, title: &str, text: &str) {
+    let mut n = nid(h);
+    n.uFlags = NIF_INFO;
+    copy(&mut n.szInfoTitle, title);
+    copy(&mut n.szInfo, text);
+    n.dwInfoFlags = NIIF_INFO;
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &n);
+    }
+}
+
 pub fn remove(h: HWND) {
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid(h));

@@ -36,6 +36,8 @@ unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {
     if WROTE.swap(true, Ordering::SeqCst) {
         return CONTINUE_SEARCH;
     }
+    // never leave the PC without a taskbar
+    crate::taskbar::restore_shell();
     let ctx = &*(*info).ContextRecord;
     let mut note = format!(
         "Tepe çöktü: {:?} at {}\n",

@@ -93,6 +93,16 @@ enum ToolAct {
     MemoOpen,
     Pin,
     ClearClips,
+    Record,
+    Ping,
+    Translate,
+    Ai,
+    Mixer,
+    Games,
+    AiUsage,
+    AiChat,
+    Back,
+    NextPage,
 }
 
 const BLACK: u32 = 0x000000;
@@ -166,6 +176,7 @@ enum Tab {
     Clipboard,
     Notes,
     Tools,
+    Football,
     System,
     Devices,
 }
@@ -195,6 +206,11 @@ enum Hit {
     CalDay(i64),
     ClipDel(usize),
     Tool(ToolAct),
+    /// volume bar of one app in the mixer
+    Mix(usize),
+    MixMute(usize),
+    Game(usize),
+    AiAct(usize),
 }
 
 struct Ui {
@@ -237,6 +253,8 @@ struct Ui {
     cal_off: i32,
     /// Ctrl+Alt+N: keep the island open
     pin_open: bool,
+    /// Araçlar: 0 tiles, 1 mixer, 2 games, 3 AI actions
+    tool_view: u8,
     cal_sel: Option<i64>,
     /// a slider being dragged (its rect and kind) and where it is now, 0..1
     drag: Option<(RECT, Hit)>,
@@ -280,6 +298,7 @@ impl Default for Ui {
             drag: None,
             cal_off: 0,
             pin_open: false,
+            tool_view: 0,
             cal_sel: None,
             drag_val: 0.0,
             last_active: Instant::now(),
@@ -348,11 +367,16 @@ fn env() -> Option<Env> {
                     }
                     prev = Some(w2);
                 }
-                return Some(Env { tb: tb2, notify_left: 0, mon: rect, dpi: dx, light: state::light_taskbar(), set });
+                return Some(Env { tb: tb2, notify_left: 0, mon: rect, dpi: dx, light: state::light_taskbar() && !set.custom_bar, set });
             }
         }
-        Some(Env { tb, notify_left, mon: mi.rcMonitor, dpi, light: state::light_taskbar(), set })
+        Some(Env { tb, notify_left, mon: mi.rcMonitor, dpi, light: state::light_taskbar() && !set.custom_bar, set })
     }
+}
+
+/// Where Tepe's taskbar goes: (Windows taskbar's area, the screen, DPI).
+pub fn bar_env() -> Option<(RECT, RECT, u32)> {
+    env().map(|e| (e.tb, e.mon, e.dpi))
 }
 
 fn snapshot() -> (Option<Media>, Option<Arc<Cover>>, Vec<Battery>) {
@@ -922,13 +946,17 @@ fn render_strip(h: HWND, e: &Env) -> bool {
         x += cols[ci] + si(12);
     }
 
-    let x0 = if e.set.bottom_right {
+    let x0 = if e.set.custom_bar {
+        // on the left pill of Tepe's taskbar
+        e.tb.left + si(11)
+    } else if e.set.bottom_right {
         let anchor = if e.notify_left > 0 { e.notify_left } else { e.tb.right - si(260) };
         anchor - total - si(4)
     } else {
         e.tb.left + si(8)
     };
     c.present(h, x0, e.tb.top);
+    crate::taskbar::STRIP_W.store(total, Ordering::Relaxed);
     true
 }
 
@@ -968,7 +996,7 @@ fn greeting(hour: u16) -> &'static str {
     }
 }
 
-const TABS: [(Tab, &str, &str, bool); 11] = [
+const TABS: [(Tab, &str, &str, bool); 12] = [
     (Tab::Home, ICON_HOME, "Genel", false),
     (Tab::Music, ICON_MUSIC, "Müzik", false),
     (Tab::Claude, SYM_CLAUDE, "Claude", true),
@@ -978,6 +1006,7 @@ const TABS: [(Tab, &str, &str, bool); 11] = [
     (Tab::Clipboard, "\u{E77F}", "Pano", false),
     (Tab::Notes, "\u{E70B}", "Notlar", false),
     (Tab::Tools, "\u{E90F}", "Araçlar", false),
+    (Tab::Football, "\u{26BD}", "Futbol", true),
     (Tab::System, ICON_SYS, "Sistem", false),
     (Tab::Devices, ICON_DEVICES, "Cihazlar", false),
 ];
@@ -1729,70 +1758,260 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     }
                 }
             }
-            Tab::Tools => {
-                let tl = tools::TOOLS.lock().unwrap();
-                let (awake, color, calc, sw, sw_run, rec, memo) =
-                    (tl.awake, tl.color, tl.calc.clone(), tl.stopwatch(), tl.sw_running(), tl.recording(), tl.last_memo.is_some());
-                drop(tl);
-                let pin = UI.with(|u| u.borrow().pin_open);
-                let nclips = extras::CLIPS.lock().unwrap().len();
-                let orange = 0xF7B08C;
-                // (icon, name, status line, lit, action)
-                let tiles: [(&str, &str, String, bool, ToolAct); 8] = [
-                    ("\u{E706}", "Uyanık tut", if awake { "Açık · uyumaz".into() } else { "Ctrl+Alt+C".into() }, awake, ToolAct::Awake),
-                    ("\u{E722}", "Ekran al", "Ctrl+Alt+S".into(), false, ToolAct::Shot),
-                    ("\u{E790}", "Renk seç", "Ctrl+Alt+P".into(), false, ToolAct::Color),
-                    (
-                        "\u{E8EF}",
-                        "Hesapla",
-                        calc.as_ref().map_or("Ctrl+Alt+K".into(), |(_, r)| format!("= {r}")),
-                        false,
-                        ToolAct::Calc,
-                    ),
-                    (
-                        "\u{E916}",
-                        "Kronometre",
-                        if sw_run || !sw.is_zero() { fmt_dur(sw) } else { "Başlat".into() },
-                        sw_run,
-                        ToolAct::Stopwatch,
-                    ),
-                    ("\u{E720}", "Ses kaydı", rec.map_or("Ctrl+Alt+R".into(), |r| format!("● {}", fmt_dur(r))), rec.is_some(), ToolAct::Memo),
-                    ("\u{E718}", "Adayı sabitle", if pin { "Açık kalıyor".into() } else { "Ctrl+Alt+N".into() }, pin, ToolAct::Pin),
-                    ("\u{E74D}", "Panoyu sil", format!("{nclips} öğe"), false, ToolAct::ClearClips),
-                ];
-                let gap = si(8);
-                let tw = (mw - gap * 3) / 4;
-                let th = (mh - gap) / 2;
-                for (i, (icon, name, status, lit, act)) in tiles.iter().enumerate() {
-                    let x = ml + (i as i32 % 4) * (tw + gap);
-                    let y = mt + (i as i32 / 4) * (th + gap);
-                    let fill = if *lit { 0.16 } else { 0.07 };
-                    c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, fill * ae);
-                    let ic_col = if *lit { if *act == ToolAct::Memo { 0xFF6B6B } else { orange } } else { WHITE };
-                    c.text(x + si(10), y + si(8), si(20), si(20), icon, &f.icon, ic_col, ae * 0.9, Align::Left);
-                    c.text(x + si(10), y + th - si(40), tw - si(14), si(18), name, &f.title, WHITE, ae, Align::Left);
-                    let sx = if *act == ToolAct::Color && color.is_some() { si(16) } else { 0 };
-                    if let (ToolAct::Color, Some(col)) = (act, color) {
-                        c.fill_rrect((x + si(10)) as f32, (y + th - si(19)) as f32, sf(11.0), sf(11.0), sf(3.0), col, ae);
+            Tab::Football => {
+                use crate::football::{Phase, LEAGUES};
+                let ms = crate::football::MATCHES.lock().unwrap().clone();
+                match ms {
+                    None => c.text(ml, mt, mw, mh, "Skorlar alınıyor…", &f.sub, WHITE, ae * 0.5, Align::Center),
+                    Some(ms) if ms.is_empty() => {
+                        c.text(ml, mt + si(24), mw, si(22), "Takip ettiğin maç yok", &f.title, WHITE, ae * 0.85, Align::Left);
+                        c.text(ml, mt + si(46), mw, si(18), "Ayarlar › Futbol'dan lig ve favori takım seç.", &f.sub, WHITE, ae * 0.5, Align::Left);
+                        let (bw, bh3) = (si(130), si(30));
+                        let byy = mt + si(76);
+                        c.fill_rrect(ml as f32, byy as f32, bw as f32, bh3 as f32, sf(15.0), WHITE, 0.14 * ae);
+                        c.text(ml, byy, bw, bh3, "Ayarları aç", &f.title, WHITE, ae, Align::Center);
+                        hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
                     }
-                    let st = match (act, color) {
-                        (ToolAct::Color, Some(col)) => format!("#{col:06X}"),
-                        _ => status.clone(),
-                    };
-                    c.text(x + si(10) + sx, y + th - si(22), tw - si(14) - sx, si(16), &st, &f.small, WHITE, ae * 0.55, Align::Left);
-                    hits.push((RECT { left: x, top: y, right: x + tw, bottom: y + th }, Hit::Tool(*act)));
-                    // a small second button on a few tiles
-                    let small = match act {
-                        ToolAct::Stopwatch if !sw.is_zero() || sw_run => Some(("\u{E777}", ToolAct::StopwatchReset)),
-                        ToolAct::Memo if memo && rec.is_none() => Some(("\u{E838}", ToolAct::MemoOpen)),
-                        _ => None,
-                    };
-                    if let Some((g, a2)) = small {
-                        let bx = x + tw - si(28);
-                        let by = y + si(6);
-                        c.fill_rrect(bx as f32, by as f32, si(22) as f32, si(22) as f32, sf(11.0), WHITE, 0.1 * ae);
-                        c.text(bx, by, si(22), si(22), g, &f.small_icon, WHITE, ae * 0.8, Align::Center);
-                        hits.insert(0, (RECT { left: bx, top: by, right: bx + si(22), bottom: by + si(22) }, Hit::Tool(a2)));
+                    Some(ms) => {
+                        let (today, _) = extras::today();
+                        let rh = si(30);
+                        let per = ((mh + si(4)) / rh).max(1) as usize;
+                        let start = UI.with(|u| u.borrow().list_scroll).min(ms.len().saturating_sub(per));
+                        UI.with(|u| u.borrow_mut().list_len = ms.len().saturating_sub(per));
+                        let mid = ml + mw / 2 + si(20);
+                        for (i, m) in ms.iter().skip(start).take(per).enumerate() {
+                            let y = mt + i as i32 * rh;
+                            let hgt = rh - si(4);
+                            card(&mut c, ml, y, mw, hgt, sf(8.0), ae);
+                            if m.fav {
+                                c.fill_rrect((ml + si(4)) as f32, (y + si(6)) as f32, sf(3.0), (hgt - si(12)) as f32, sf(1.5), 0xF7B08C, ae);
+                            }
+                            c.text(ml + si(12), y, si(26), hgt, LEAGUES[m.league].2, &f.label, WHITE, ae * 0.4, Align::Left);
+                            // when: minute, kick-off time or MS
+                            let (when, col) = match m.phase {
+                                Phase::Live => (m.clock.clone(), 0xFF6B6B),
+                                Phase::Done => ("MS".to_string(), 0x9A9A9A),
+                                Phase::Pre if m.day == today => (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE),
+                                Phase::Pre if m.day == today + 1 => (format!("Yarın {:02}:{:02}", m.min / 60, m.min % 60), WHITE),
+                                Phase::Pre => {
+                                    let (_, mo, d) = extras::civil_from_days(m.day);
+                                    (format!("{d} {}", MONTHS[(mo as usize + 11) % 12]), WHITE)
+                                }
+                            };
+                            if m.phase == Phase::Live {
+                                c.fill_rrect((ml + si(40)) as f32, (y + hgt / 2 - si(3)) as f32, sf(6.0), sf(6.0), sf(3.0), 0xFF6B6B, ae);
+                            }
+                            c.text(ml + si(50), y, si(70), hgt, &when, &f.label, col, ae * 0.9, Align::Left);
+                            let sw = si(54);
+                            let tw2 = (mr - si(10) - (ml + si(124)) - sw) / 2;
+                            let fw = if m.fav { &f.title } else { &f.body };
+                            c.text(mid - sw / 2 - tw2 - si(4), y, tw2, hgt, &m.home, fw, WHITE, ae, Align::Right);
+                            let score = if m.phase == Phase::Pre { "-".to_string() } else { format!("{}  {}", m.hs, m.aws) };
+                            c.fill_rrect((mid - sw / 2) as f32, (y + si(4)) as f32, sw as f32, (hgt - si(8)) as f32, sf(6.0), WHITE, 0.1 * ae);
+                            c.text(mid - sw / 2, y, sw, hgt, &score, &f.title, WHITE, ae, Align::Center);
+                            c.text(mid + sw / 2 + si(4), y, tw2, hgt, &m.away, fw, WHITE, ae, Align::Left);
+                        }
+                    }
+                }
+            }
+            Tab::Tools => {
+                let orange = 0xF7B08C;
+                let view = UI.with(|u| u.borrow().tool_view);
+                audio::WANT_MIX.store(ae > 0.0 && view == 1, Ordering::Relaxed);
+                // sub-views share a header with a back button
+                let head = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, title: &str, right: &str| {
+                    let hh = si(24);
+                    c.fill_rrect(ml as f32, mt as f32, hh as f32, hh as f32, sf(12.0), WHITE, 0.1 * ae);
+                    c.text(ml, mt, hh, hh, "\u{E72B}", &f.small_icon, WHITE, ae * 0.9, Align::Center);
+                    hits.push((RECT { left: ml, top: mt, right: ml + hh, bottom: mt + hh }, Hit::Tool(ToolAct::Back)));
+                    c.text(ml + hh + si(10), mt, mw / 2, hh, title, &f.title, WHITE, ae, Align::Left);
+                    c.text(ml + mw / 2, mt, mw / 2, hh, right, &f.small, WHITE, ae * 0.5, Align::Right);
+                };
+                match view {
+                    1 => {
+                        let apps = audio::MIXER.lock().unwrap().clone();
+                        head(&mut c, &mut hits, "Ses karıştırıcı", "Uygulamaların sesi");
+                        let top = mt + si(32);
+                        let rh = si(28);
+                        let per = ((mb - top) / rh).max(1) as usize;
+                        if apps.is_empty() {
+                            c.text(ml, top, mw, si(22), "Şu an ses çalan uygulama yok", &f.sub, WHITE, ae * 0.5, Align::Left);
+                        }
+                        let start = UI.with(|u| u.borrow().list_scroll).min(apps.len().saturating_sub(per));
+                        UI.with(|u| u.borrow_mut().list_len = apps.len().saturating_sub(per));
+                        let nw = si(130);
+                        for (i, a) in apps.iter().enumerate().skip(start).take(per) {
+                            let y = top + (i - start) as i32 * rh;
+                            let hgt = rh - si(4);
+                            c.text(ml + si(4), y, nw - si(8), hgt, &a.name, &f.body, WHITE, ae * if a.muted { 0.45 } else { 0.95 }, Align::Left);
+                            let mx = mr - si(26);
+                            let mi = if a.muted || a.vol == 0.0 { "\u{E74F}" } else { "\u{E767}" };
+                            c.text(mx, y, si(24), hgt, mi, &f.small_icon, if a.muted { 0xFF6B6B } else { WHITE }, ae * 0.8, Align::Center);
+                            hits.push((RECT { left: mx, top: y, right: mx + si(24), bottom: y + hgt }, Hit::MixMute(i)));
+                            let px = mx - si(44);
+                            let v = dragged(Hit::Mix(i)).unwrap_or(if a.muted { 0.0 } else { a.vol });
+                            c.text(px, y, si(40), hgt, &format!("%{:.0}", v * 100.0), &f.small, WHITE, ae * 0.6, Align::Right);
+                            let (x1, w1) = (ml + nw, px - si(12) - (ml + nw));
+                            slider(&mut c, x1, y, w1, hgt, v, orange, ae, sf(1.0));
+                            hits.push((RECT { left: x1 - si(4), top: y, right: x1 + w1 + si(4), bottom: y + hgt }, Hit::Mix(i)));
+                        }
+                    }
+                    2 => {
+                        let games = crate::games::GAMES.lock().unwrap().clone();
+                        let n = games.as_ref().map_or(0, |g| g.len());
+                        head(&mut c, &mut hits, "Oyun kütüphanesi", &if n > 0 { format!("{n} oyun · Steam, Epic") } else { String::new() });
+                        let top = mt + si(32);
+                        match games {
+                            None => c.text(ml, top, mw, si(22), "Oyunlar aranıyor…", &f.sub, WHITE, ae * 0.5, Align::Left),
+                            Some(g) if g.is_empty() => {
+                                c.text(ml, top, mw, si(22), "Steam ya da Epic'te kurulu oyun bulunamadı", &f.sub, WHITE, ae * 0.5, Align::Left)
+                            }
+                            Some(g) => {
+                                let gap = si(6);
+                                let rh = si(30);
+                                let cols = 3usize;
+                                let cw = (mw - gap * (cols as i32 - 1)) / cols as i32;
+                                let rows = ((mb - top + gap) / rh).max(1) as usize;
+                                let total_rows = g.len().div_ceil(cols);
+                                let start = UI.with(|u| u.borrow().list_scroll).min(total_rows.saturating_sub(rows));
+                                UI.with(|u| u.borrow_mut().list_len = total_rows.saturating_sub(rows));
+                                for (i, game) in g.iter().enumerate().skip(start * cols).take(rows * cols) {
+                                    let k = i - start * cols;
+                                    let x = ml + (k % cols) as i32 * (cw + gap);
+                                    let y = top + (k / cols) as i32 * rh;
+                                    let hgt = rh - si(6);
+                                    c.fill_rrect(x as f32, y as f32, cw as f32, hgt as f32, sf(8.0), WHITE, 0.07 * ae);
+                                    c.text(x + si(8), y, si(16), hgt, "\u{E768}", &f.small_icon, orange, ae * 0.8, Align::Left);
+                                    let epic = game.store == "Epic";
+                                    c.text(x + si(26), y, cw - if epic { si(64) } else { si(32) }, hgt, &game.name, &f.body, WHITE, ae, Align::Left);
+                                    if epic {
+                                        c.text(x + cw - si(40), y, si(34), hgt, "Epic", &f.label, WHITE, ae * 0.35, Align::Right);
+                                    }
+                                    hits.push((RECT { left: x, top: y, right: x + cw, bottom: y + hgt }, Hit::Game(i)));
+                                }
+                            }
+                        }
+                    }
+                    3 => {
+                        let job = gemini::JOB.lock().unwrap().as_ref().map(|j| (j.action, j.status.clone(), j.out.clone()));
+                        let src = latest_text();
+                        head(&mut c, &mut hits, "AI işlemleri", "Son kopyaladığın metne uygulanır");
+                        let top = mt + si(32);
+                        let gap = si(6);
+                        let n = gemini::ACTIONS.len() as i32;
+                        let bw = (mw - gap * (n - 1)) / n;
+                        let bh = si(26);
+                        for (i, (name, _)) in gemini::ACTIONS.iter().enumerate() {
+                            let x = ml + i as i32 * (bw + gap);
+                            let on = job.as_ref().is_some_and(|j| j.0 == i);
+                            c.fill_rrect(x as f32, top as f32, bw as f32, bh as f32, sf(13.0), if on { orange } else { WHITE }, if on { 0.3 } else { 0.1 } * ae);
+                            c.text(x, top, bw, bh, name, &f.title, WHITE, ae, Align::Center);
+                            hits.push((RECT { left: x, top, right: x + bw, bottom: top + bh }, Hit::AiAct(i)));
+                        }
+                        let ry = top + bh + si(8);
+                        let rhh = mb - ry;
+                        card(&mut c, ml, ry, mw, rhh, sf(10.0), ae);
+                        let (msg, a) = match &job {
+                            Some((_, Status::Waiting, _)) => ("Nova düşünüyor…".to_string(), 0.6),
+                            Some((_, Status::Error(e), _)) => (e.clone(), 0.8),
+                            Some((_, _, out)) => (out.clone(), 0.95),
+                            None => match &src {
+                                Some(s) => (format!("Panodaki metin: {}", s.chars().take(200).collect::<String>().replace('\n', " ")), 0.5),
+                                None => ("Önce bir metin kopyala, sonra yukarıdan bir işlem seç. Sonuç panoya kopyalanır.".into(), 0.5),
+                            },
+                        };
+                        c.text_wrap(ml + si(10), ry + si(6), mw - si(20), rhh - si(12), 0, &msg, &f.body, WHITE, ae * a, si(10));
+                    }
+                    _ => {
+                        let tl = tools::TOOLS.lock().unwrap();
+                        let (awake, color, calc, sw, sw_run, rec, memo) =
+                            (tl.awake, tl.color, tl.calc.clone(), tl.stopwatch(), tl.sw_running(), tl.recording(), tl.last_memo.is_some());
+                        drop(tl);
+                        let (ping_on, ping_hist) = {
+                            let p = tools::PING.lock().unwrap();
+                            (p.on, p.history.clone())
+                        };
+                        let pin = UI.with(|u| u.borrow().pin_open);
+                        let nclips = extras::CLIPS.lock().unwrap().len();
+                        let (ai_req, ai_tok) = gemini::usage();
+                        let ai_busy = gemini::JOB.lock().unwrap().as_ref().is_some_and(|j| j.status == Status::Waiting);
+                        let ping_txt = match ping_hist.last() {
+                            _ if !ping_on => "1.1.1.1 · kapalı".to_string(),
+                            Some(Some(ms)) => format!("{ms} ms"),
+                            Some(None) => "Bağlantı yok".into(),
+                            None => "Ölçülüyor…".into(),
+                        };
+                        let tok = if ai_tok >= 1000 { format!("{},{}K", ai_tok / 1000, ai_tok % 1000 / 100) } else { ai_tok.to_string() };
+                        // (icon, name, status line, lit, action)
+                        let tiles: [(&str, &str, String, bool, ToolAct); 16] = [
+                            ("\u{E706}", "Uyanık tut", if awake { "Açık · uyumaz".into() } else { "Ctrl+Alt+C".into() }, awake, ToolAct::Awake),
+                            ("\u{E722}", "Ekran al", "Ctrl+Alt+S".into(), false, ToolAct::Shot),
+                            ("\u{E790}", "Renk seç", "Ctrl+Alt+P".into(), false, ToolAct::Color),
+                            ("\u{E8EF}", "Hesapla", calc.as_ref().map_or("Ctrl+Alt+K".into(), |(_, r)| format!("= {r}")), false, ToolAct::Calc),
+                            ("\u{E916}", "Kronometre", if sw_run || !sw.is_zero() { fmt_dur(sw) } else { "Başlat".into() }, sw_run, ToolAct::Stopwatch),
+                            ("\u{E720}", "Ses kaydı", rec.map_or("Ctrl+Alt+R".into(), |r| format!("● {}", fmt_dur(r))), rec.is_some(), ToolAct::Memo),
+                            ("\u{E718}", "Adayı sabitle", if pin { "Açık kalıyor".into() } else { "Ctrl+Alt+N".into() }, pin, ToolAct::Pin),
+                            ("\u{E74D}", "Panoyu sil", format!("{nclips} öğe"), false, ToolAct::ClearClips),
+                            ("\u{E714}", "Ekran kaydı", "Win+Alt+R".into(), false, ToolAct::Record),
+                            ("\u{E701}", "Ping", ping_txt, ping_on, ToolAct::Ping),
+                            ("\u{E8C1}", "Çevir", if ai_busy { "Çevriliyor…".into() } else { "Panodaki metni".into() }, ai_busy, ToolAct::Translate),
+                            ("\u{E945}", "AI işlemleri", "Özetle, düzelt…".into(), false, ToolAct::Ai),
+                            ("\u{E9E9}", "Ses karıştırıcı", "Uygulama sesleri".into(), false, ToolAct::Mixer),
+                            ("\u{E7FC}", "Oyunlar", "Steam · Epic".into(), false, ToolAct::Games),
+                            ("\u{E9D2}", "AI kullanımı", format!("Bugün {ai_req} istek · {tok}"), false, ToolAct::AiUsage),
+                            ("\u{E8BD}", "AI sohbet", "Nova".into(), false, ToolAct::AiChat),
+                        ];
+                        let page = UI.with(|u| u.borrow().list_scroll).min(1);
+                        UI.with(|u| u.borrow_mut().list_len = 1);
+                        let gap = si(8);
+                        let dots_w = si(14);
+                        let tw = (mw - dots_w - gap * 3) / 4;
+                        let th = (mh - gap) / 2;
+                        for (k, (icon, name, status, lit, act)) in tiles.iter().enumerate().skip(page * 8).take(8) {
+                            let i = (k - page * 8) as i32;
+                            let x = ml + (i % 4) * (tw + gap);
+                            let y = mt + (i / 4) * (th + gap);
+                            let fill = if *lit { 0.16 } else { 0.07 };
+                            c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, fill * ae);
+                            let ic_col = if *lit { if *act == ToolAct::Memo { 0xFF6B6B } else { orange } } else { WHITE };
+                            c.text(x + si(10), y + si(8), si(20), si(20), icon, &f.icon, ic_col, ae * 0.9, Align::Left);
+                            c.text(x + si(10), y + th - si(40), tw - si(14), si(18), name, &f.title, WHITE, ae, Align::Left);
+                            let sx = if *act == ToolAct::Color && color.is_some() { si(16) } else { 0 };
+                            if let (ToolAct::Color, Some(col)) = (act, color) {
+                                c.fill_rrect((x + si(10)) as f32, (y + th - si(19)) as f32, sf(11.0), sf(11.0), sf(3.0), col, ae);
+                            }
+                            let st = match (act, color) {
+                                (ToolAct::Color, Some(col)) => format!("#{col:06X}"),
+                                _ => status.clone(),
+                            };
+                            c.text(x + si(10) + sx, y + th - si(22), tw - si(14) - sx, si(16), &st, &f.small, WHITE, ae * 0.55, Align::Left);
+                            hits.push((RECT { left: x, top: y, right: x + tw, bottom: y + th }, Hit::Tool(*act)));
+                            if *act == ToolAct::Ping && ping_hist.len() > 1 {
+                                let data: Vec<f32> = ping_hist.iter().map(|p| p.map_or(0.0, |v| v as f32)).collect();
+                                sparkline(&mut c, (x + tw - si(64)) as f32, (y + si(10)) as f32, si(54) as f32, si(18) as f32, &data, orange, sf(1.5), ae);
+                            }
+                            // a small second button on a few tiles
+                            let small = match act {
+                                ToolAct::Stopwatch if !sw.is_zero() || sw_run => Some(("\u{E777}", ToolAct::StopwatchReset)),
+                                ToolAct::Memo if memo && rec.is_none() => Some(("\u{E838}", ToolAct::MemoOpen)),
+                                _ => None,
+                            };
+                            if let Some((g, a2)) = small {
+                                let bx = x + tw - si(28);
+                                let by = y + si(6);
+                                c.fill_rrect(bx as f32, by as f32, si(22) as f32, si(22) as f32, sf(11.0), WHITE, 0.1 * ae);
+                                c.text(bx, by, si(22), si(22), g, &f.small_icon, WHITE, ae * 0.8, Align::Center);
+                                hits.insert(0, (RECT { left: bx, top: by, right: bx + si(22), bottom: by + si(22) }, Hit::Tool(a2)));
+                            }
+                        }
+                        // page dots on the right; click or scroll to flip
+                        let dx = mr - si(8);
+                        for p in 0..2 {
+                            let dy = mt + mh / 2 - si(10) + p * si(14);
+                            let on = p as usize == page;
+                            c.fill_rrect(dx as f32 - sf(3.0), dy as f32, sf(6.0), if on { sf(10.0) } else { sf(6.0) }, sf(3.0), WHITE, if on { 0.8 } else { 0.25 } * ae);
+                        }
+                        hits.push((RECT { left: mr - dots_w, top: mt, right: mr, bottom: mb }, Hit::Tool(ToolAct::NextPage)));
                     }
                 }
                 // the calculator's box opens along the bottom row
@@ -1848,6 +2067,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
     }
     if !want_audio {
         audio::WANT.store(false, Ordering::Relaxed);
+    }
+    if !(ae > 0.0 && tab == Tab::Tools) {
+        audio::WANT_MIX.store(false, Ordering::Relaxed);
     }
 
     // keep the face alive while something is going on
@@ -1913,6 +2135,15 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
         },
         Tab::Clipboard => (extras::CLIPS.lock().unwrap().len().to_string(), "KOPYA".into(), 0x7FB8FF),
         Tab::Notes => (extras::notes().len().to_string(), "NOT".into(), 0xF7B08C),
+        Tab::Football => {
+            use crate::football::Phase;
+            let ms = crate::football::MATCHES.lock().unwrap().clone().unwrap_or_default();
+            let live = ms.iter().filter(|m| m.phase == Phase::Live).count();
+            match ms.iter().find(|m| m.fav && m.phase == Phase::Live).or(ms.iter().find(|m| m.phase == Phase::Live)) {
+                Some(m) => (format!("{}-{}", m.hs, m.aws), if live > 1 { format!("{live} CANLI MAÇ") } else { "CANLI".into() }, 0xFF6B6B),
+                None => (ms.len().to_string(), "MAÇ".into(), grey),
+            }
+        }
         Tab::Tools => {
             let t = tools::TOOLS.lock().unwrap();
             if let Some(r) = t.recording() {
@@ -2005,6 +2236,15 @@ fn poll_cursor() {
             on_leave(state::island());
         }
         return;
+    }
+    // open with the mouse away: it was pinned when the mouse left (an answer,
+    // a timed pin, the input box). Close once nothing holds it any more.
+    let open = UI.with(|u| {
+        let u = u.borrow();
+        u.target > 0.0 && u.drag.is_none()
+    });
+    if open && !inside && !pinned() {
+        maybe_collapse();
     }
     if !clickthru {
         if inside {
@@ -2184,6 +2424,9 @@ fn render() {
         render_strip(state::overlay(), &e)
     };
     UI.with(|u| u.borrow_mut().strip_vis = strip_vis);
+    if !strip_vis {
+        crate::taskbar::STRIP_W.store(0, Ordering::Relaxed);
+    }
     render_isl_only(&e);
     update_visibility();
 }
@@ -2227,6 +2470,7 @@ fn raise() {
             }
         }
     }
+    crate::taskbar::restack();
 }
 
 /// Tooltip text, lyrics lookup and one-time low battery notifications.
@@ -2375,6 +2619,30 @@ fn tool(a: ToolAct, hotkey: bool) {
             }
         }
         ToolAct::ClearClips => extras::clear_clips(),
+        ToolAct::Record => tools::record_screen(),
+        ToolAct::Ping => tools::ping_toggle(),
+        ToolAct::Translate => ai_action(0),
+        ToolAct::Ai => tool_view(3),
+        ToolAct::Mixer => {
+            tool_view(1);
+            audio::WANT_MIX.store(true, Ordering::Relaxed);
+            audio::refresh();
+        }
+        ToolAct::Games => {
+            if crate::games::GAMES.lock().unwrap().is_none() {
+                crate::games::scan();
+            }
+            tool_view(2);
+        }
+        ToolAct::AiUsage => unsafe {
+            ShellExecuteW(None, w!("open"), w!("https://aistudio.google.com/usage"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        },
+        ToolAct::AiChat => UI.with(|u| u.borrow_mut().tab = Tab::Gemini),
+        ToolAct::Back => tool_view(0),
+        ToolAct::NextPage => UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.list_scroll = if u.list_scroll == 0 { 1 } else { 0 };
+        }),
     }
     if tools::ticking() {
         unsafe {
@@ -2382,6 +2650,33 @@ fn tool(a: ToolAct, hotkey: bool) {
         }
     }
     render();
+}
+
+fn tool_view(v: u8) {
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.tool_view = v;
+        // back on the tiles: the second page, where these tools live
+        u.list_scroll = if v == 0 { 1 } else { 0 };
+    });
+}
+
+/// The newest text in the clipboard history.
+fn latest_text() -> Option<String> {
+    extras::CLIPS.lock().unwrap().iter().find_map(|c| match c {
+        extras::Clip::Text(t) if !t.trim().is_empty() => Some(t.clone()),
+        _ => None,
+    })
+}
+
+fn ai_action(i: usize) {
+    match latest_text() {
+        Some(t) => {
+            gemini::transform(i, t);
+            tool_view(3);
+        }
+        None => tray::balloon(state::overlay(), "Panoda metin yok", "Önce bir metin kopyala, sonra tekrar dene"),
+    }
 }
 
 fn open_island(tab: Tab) {
@@ -2555,6 +2850,12 @@ fn apply_drag(kind: Hit, v: f32, done: bool) {
     match kind {
         Hit::Vol(true) => audio::set_app(v),
         Hit::Vol(false) => audio::set_master(v),
+        Hit::Mix(i) => {
+            let stem = audio::MIXER.lock().unwrap().get(i).map(|a| a.stem.clone());
+            if let Some(s) = stem {
+                audio::set_session(&s, v);
+            }
+        }
         Hit::Seek if done => {
             let end = state::STATE.lock().unwrap().media.as_ref().map_or(0, |m| m.end);
             if end > 0 {
@@ -2575,7 +2876,7 @@ fn drag_start(h: HWND, lp: LPARAM) {
         let u = u.borrow();
         u.hits
             .iter()
-            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek | Hit::Mix(_)) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
             .copied()
     });
     if let Some((r, kind)) = found {
@@ -2622,6 +2923,7 @@ fn dragged(kind: Hit) -> Option<f32> {
         match u.drag {
             Some((_, k)) if std::mem::discriminant(&k) == std::mem::discriminant(&kind) => match (k, kind) {
                 (Hit::Vol(a), Hit::Vol(b)) if a != b => None,
+                (Hit::Mix(a), Hit::Mix(b)) if a != b => None,
                 _ => Some(u.drag_val),
             },
             _ => None,
@@ -2670,6 +2972,18 @@ fn on_click(h: HWND, lp: LPARAM) {
             }
         }
         Some(Hit::Mute) => audio::toggle_mute(),
+        Some(Hit::Mix(i)) => apply_drag(Hit::Mix(i), ((frac - 0.02) / 0.96).clamp(0.0, 1.0), true),
+        Some(Hit::MixMute(i)) => {
+            let stem = audio::MIXER.lock().unwrap().get(i).map(|a| a.stem.clone());
+            if let Some(s) = stem {
+                audio::toggle_session_mute(&s);
+            }
+        }
+        Some(Hit::Game(i)) => crate::games::launch(i),
+        Some(Hit::AiAct(i)) => {
+            ai_action(i);
+            render_island_frame();
+        }
         Some(Hit::CalPrev | Hit::CalNext) => {
             let d = if matches!(hit, Some(Hit::CalPrev)) { -1 } else { 1 };
             UI.with(|u| {
@@ -2699,6 +3013,7 @@ fn on_click(h: HWND, lp: LPARAM) {
                 let mut u = u.borrow_mut();
                 u.tab = tab;
                 u.list_scroll = 0;
+                u.tool_view = 0;
             });
             render();
         }
@@ -2710,7 +3025,10 @@ fn on_click(h: HWND, lp: LPARAM) {
             render();
         }
         Some(Hit::Settings) => {
-            if UI.with(|u| u.borrow().tab == Tab::Calendar) {
+            let tab = UI.with(|u| u.borrow().tab);
+            if tab == Tab::Football {
+                settings_win::open_page(6);
+            } else if tab == Tab::Calendar {
                 settings_win::open_page(3);
             } else {
                 settings_win::open();
@@ -2769,7 +3087,7 @@ fn on_wheel(h: HWND, wp: WPARAM) {
     let list = h == state::island()
         && UI.with(|u| {
             let u = u.borrow();
-            matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes) && u.t >= 1.0
+            matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes | Tab::Football | Tab::Tools) && u.t >= 1.0
         });
     let music = h == state::island()
         && UI.with(|u| {
@@ -3079,6 +3397,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_DESTROY => {
             if h == state::overlay() {
                 tray::remove(h);
+                crate::taskbar::restore_shell();
                 PostQuitMessage(0);
             }
         }
@@ -3163,6 +3482,8 @@ pub fn run() {
         voice::spawn();
         extras::spawn_calendar();
         audio::spawn();
+        crate::football::spawn();
+        crate::taskbar::init();
         extras::spawn_weather();
         extras::watch_clipboard(h);
         let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
@@ -3188,11 +3509,24 @@ pub fn run() {
                     "calendar" => Tab::Calendar,
                     "clipboard" => Tab::Clipboard,
                     "notes" => Tab::Notes,
-                    "tools" => Tab::Tools,
+                    "tools" | "tools2" | "mixer" | "games" | "ai" => Tab::Tools,
+                    "football" => Tab::Football,
                     "devices" => Tab::Devices,
                     _ => Tab::Home,
                 };
+                u.list_scroll = (p == "tools2") as usize;
+                u.tool_view = match p.as_str() {
+                    "mixer" => 1,
+                    "games" => 2,
+                    "ai" => 3,
+                    _ => 0,
+                };
             });
+            match p.as_str() {
+                "mixer" => audio::WANT_MIX.store(true, Ordering::Relaxed),
+                "games" => crate::games::scan(),
+                _ => {}
+            }
         }
         // TEPE_ASK="..." sends one typed question at start (testing)
         if let Ok(q) = std::env::var("TEPE_ASK") {

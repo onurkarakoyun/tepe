@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Registry::*;
@@ -266,6 +266,7 @@ fn call(contents: Vec<Value>, gen: Option<Value>) -> Result<String, String> {
         };
         let v: Value = serde_json::from_str(&resp).unwrap_or(Value::Null);
         if status == 200 {
+            add_usage(v["usageMetadata"]["totalTokenCount"].as_u64().unwrap_or(0));
             let text: String = v["candidates"][0]["content"]["parts"]
                 .as_array()
                 .map(|ps| {
@@ -293,4 +294,91 @@ fn call(contents: Vec<Value>, gen: Option<Value>) -> Result<String, String> {
         }
     }
     Err(last)
+}
+// ---- AI actions on copied text --------------------------------------------------
+
+/// (button, instruction)
+pub const ACTIONS: [(&str, &str); 6] = [
+    ("Çevir", "Aşağıdaki metni çevir: Türkçeyse İngilizceye, başka bir dildeyse Türkçeye. Yalnızca çeviriyi yaz."),
+    ("Özetle", "Aşağıdaki metni Türkçe olarak en fazla üç cümleyle özetle. Yalnızca özeti yaz."),
+    ("Düzelt", "Aşağıdaki metnin yazım, noktalama ve dil bilgisi hatalarını düzelt; dilini, anlamını ve biçimini koru. Yalnızca düzeltilmiş metni yaz."),
+    ("Resmî yap", "Aşağıdaki metni aynı dilde, kibar ve resmî bir üslupla yeniden yaz. Yalnızca yeni metni yaz."),
+    ("Kısalt", "Aşağıdaki metni anlamını koruyarak aynı dilde yaklaşık yarı uzunluğa indir. Yalnızca yeni metni yaz."),
+    ("Açıkla", "Aşağıdaki metni (kod, terim ya da paragraf olabilir) Türkçe, sade ve kısa açıkla."),
+];
+
+pub struct Job {
+    pub action: usize,
+    pub status: Status,
+    pub out: String,
+}
+
+pub static JOB: Mutex<Option<Job>> = Mutex::new(None);
+
+/// Runs one of ACTIONS on the text; the answer is copied to the clipboard.
+pub fn transform(action: usize, text: String) {
+    let text = text.trim().to_string();
+    if text.is_empty() || action >= ACTIONS.len() {
+        return;
+    }
+    {
+        let mut j = JOB.lock().unwrap();
+        if j.as_ref().is_some_and(|j| j.status == Status::Waiting) {
+            return;
+        }
+        *j = Some(Job { action, status: Status::Waiting, out: String::new() });
+    }
+    state::post(state::WM_APP_GEMINI);
+    std::thread::spawn(move || {
+        let src: String = text.chars().take(12_000).collect();
+        let contents = vec![json!({"role": "user", "parts": [{"text": format!("{}\n\n---\n{}", ACTIONS[action].1, src)}]})];
+        let r = call(contents, None).map(|t| plain(&t));
+        let mut j = JOB.lock().unwrap();
+        let Some(job) = j.as_mut() else { return };
+        match r {
+            Ok(out) => {
+                let h = state::overlay();
+                crate::extras::copy(h, &out);
+                crate::tray::balloon(h, &format!("{} · panoya kopyalandı", ACTIONS[action].0), &out.chars().take(120).collect::<String>());
+                job.out = out;
+                job.status = Status::Idle;
+            }
+            Err(e) => job.status = Status::Error(e),
+        }
+        drop(j);
+        state::post(state::WM_APP_GEMINI);
+    });
+}
+
+// ---- usage --------------------------------------------------------------------------
+
+fn reg_dword(name: PCWSTR) -> u32 {
+    let mut v = 0u32;
+    let mut n = 4u32;
+    unsafe {
+        let _ = RegGetValueW(HKEY_CURRENT_USER, KEY, name, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut c_void), Some(&mut n));
+    }
+    v
+}
+
+fn set_dword(name: PCWSTR, v: u32) {
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, name, REG_DWORD.0, Some(&v as *const u32 as *const c_void), 4);
+    }
+}
+
+/// Today's Gemini requests and tokens: (requests, tokens). Kept across restarts.
+pub fn usage() -> (u32, u32) {
+    if reg_dword(w!("AiDay")) as i64 != crate::extras::today().0 {
+        return (0, 0);
+    }
+    (reg_dword(w!("AiReq")), reg_dword(w!("AiTok")))
+}
+
+fn add_usage(tokens: u64) {
+    let today = crate::extras::today().0 as u32;
+    let (req, tok) = if reg_dword(w!("AiDay")) == today { (reg_dword(w!("AiReq")), reg_dword(w!("AiTok"))) } else { (0, 0) };
+    set_dword(w!("AiDay"), today);
+    set_dword(w!("AiReq"), req + 1);
+    set_dword(w!("AiTok"), tok.saturating_add(tokens as u32));
 }

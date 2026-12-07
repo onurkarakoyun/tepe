@@ -27,12 +27,29 @@ pub static LEVELS: Mutex<Levels> = Mutex::new(Levels { master: 0.0, muted: false
 /// Polled once a second only while someone looks at the sliders.
 pub static WANT: AtomicBool = AtomicBool::new(false);
 
+/// One app in the volume mixer (all of its sessions together).
+#[derive(Clone, PartialEq)]
+pub struct AppVol {
+    pub stem: String,
+    pub name: String,
+    pub vol: f32,
+    pub muted: bool,
+}
+
+pub static MIXER: Mutex<Vec<AppVol>> = Mutex::new(Vec::new());
+/// The mixer is open: list every app's sessions too.
+pub static WANT_MIX: AtomicBool = AtomicBool::new(false);
+/// Tepe's taskbar shows the speaker icon: keep the level fresh.
+pub static WANT_BAR: AtomicBool = AtomicBool::new(false);
+
 enum Op {
     Master(f32),
     App(f32),
     Nudge(bool, f32),
     Mute,
     Refresh,
+    Session(String, f32),
+    SessionMute(String),
 }
 
 static TX: OnceLock<Mutex<Sender<Op>>> = OnceLock::new();
@@ -59,6 +76,13 @@ pub fn toggle_mute() {
 pub fn refresh() {
     send(Op::Refresh);
 }
+/// Volume of one app in the mixer, by its exe name.
+pub fn set_session(stem: &str, v: f32) {
+    send(Op::Session(stem.to_string(), v));
+}
+pub fn toggle_session_mute(stem: &str) {
+    send(Op::SessionMute(stem.to_string()));
+}
 
 pub fn spawn() {
     let (tx, rx) = channel::<Op>();
@@ -75,7 +99,11 @@ pub fn spawn() {
                 Ok(mut op) => {
                     // a dragged knob sends many: only the latest matters
                     while let Ok(next) = rx.try_recv() {
-                        let same = matches!((&op, &next), (Op::Master(_), Op::Master(_)) | (Op::App(_), Op::App(_)) | (_, Op::Refresh));
+                        let same = match (&op, &next) {
+                            (Op::Session(a, _), Op::Session(b, _)) => a == b,
+                            (Op::Master(_), Op::Master(_)) | (Op::App(_), Op::App(_)) | (_, Op::Refresh) => true,
+                            _ => false,
+                        };
                         if !same {
                             carry = Some(next);
                             break;
@@ -89,7 +117,8 @@ pub fn spawn() {
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            if op.is_none() && (!WANT.load(Ordering::Relaxed) || state::paused()) {
+            let mix = WANT_MIX.load(Ordering::Relaxed);
+            if op.is_none() && (!(WANT.load(Ordering::Relaxed) || mix || WANT_BAR.load(Ordering::Relaxed)) || state::paused()) {
                 continue;
             }
             let Some(dev) = device() else { continue };
@@ -125,7 +154,37 @@ pub fn spawn() {
                         let _ = ep.SetMute(!m, std::ptr::null());
                     }
                 }
+                Some(Op::Session(stem, v)) => {
+                    for (s, _) in sessions(&dev).into_iter().filter(|(_, n)| *n == stem) {
+                        let _ = s.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null());
+                        let _ = s.SetMute(false, std::ptr::null());
+                    }
+                }
+                Some(Op::SessionMute(stem)) => {
+                    let all: Vec<_> = sessions(&dev).into_iter().filter(|(_, n)| *n == stem).collect();
+                    let m = all.first().and_then(|(s, _)| s.GetMute().ok()).is_some_and(|b| b.as_bool());
+                    for (s, _) in all {
+                        let _ = s.SetMute(!m, std::ptr::null());
+                    }
+                }
                 _ => {}
+            }
+            if mix {
+                let mut list: Vec<AppVol> = Vec::new();
+                for (s, stem) in sessions(&dev) {
+                    if list.iter().any(|a| a.stem == stem) {
+                        continue;
+                    }
+                    let vol = s.GetMasterVolume().unwrap_or(1.0);
+                    let muted = s.GetMute().is_ok_and(|b| b.as_bool());
+                    list.push(AppVol { name: pretty(&stem), stem, vol, muted });
+                }
+                list.sort_by(|a, b| (a.stem == "system").cmp(&(b.stem == "system")).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                let mut m = MIXER.lock().unwrap();
+                if *m != list {
+                    *m = list;
+                    state::post(state::WM_APP_AUDIO);
+                }
             }
             let new = Levels {
                 master: ep.as_ref().and_then(|e| e.GetMasterVolumeLevelScalar().ok()).unwrap_or(0.0),
@@ -203,4 +262,50 @@ unsafe fn app_volumes(dev: &IMMDevice, token: &str) -> Vec<ISimpleAudioVolume> {
         }
     }
     out
+}
+
+/// Every active audio session with its app's exe name ("system" for Windows sounds).
+unsafe fn sessions(dev: &IMMDevice) -> Vec<(ISimpleAudioVolume, String)> {
+    let mut out = Vec::new();
+    let Ok(mgr) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return out };
+    let Ok(en) = mgr.GetSessionEnumerator() else { return out };
+    for i in 0..en.GetCount().unwrap_or(0) {
+        let Ok(ctl) = en.GetSession(i) else { continue };
+        if ctl.GetState().is_ok_and(|s| s == AudioSessionStateExpired) {
+            continue;
+        }
+        let Ok(c2) = ctl.cast::<IAudioSessionControl2>() else { continue };
+        let stem = if c2.IsSystemSoundsSession() == windows::Win32::Foundation::S_OK {
+            "system".to_string()
+        } else {
+            let Ok(pid) = c2.GetProcessId() else { continue };
+            match exe_stem(pid) {
+                Some(s) => s,
+                None => continue,
+            }
+        };
+        if let Ok(v) = ctl.cast::<ISimpleAudioVolume>() {
+            out.push((v, stem));
+        }
+    }
+    out
+}
+
+/// "msedge" → "Edge", "spotify" → "Spotify".
+fn pretty(stem: &str) -> String {
+    match stem {
+        "system" => "Sistem sesleri".into(),
+        "msedge" | "msedgewebview2" => "Edge".into(),
+        "chrome" => "Chrome".into(),
+        "firefox" => "Firefox".into(),
+        "discord" => "Discord".into(),
+        "steamwebhelper" | "steam" => "Steam".into(),
+        "ms-teams" | "teams" => "Teams".into(),
+        "vlc" => "VLC".into(),
+        "obs64" => "OBS".into(),
+        s => {
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
 }

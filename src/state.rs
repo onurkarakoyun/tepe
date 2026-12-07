@@ -202,6 +202,12 @@ pub struct Settings {
     pub clip_mem: u32,
     /// 0: the main screen, n: the n-th screen in Windows' order
     pub monitor: u32,
+    /// followed football leagues, one bit per football::LEAGUES entry
+    pub leagues: u32,
+    /// notify every goal in those leagues, not only the favourite teams'
+    pub all_goals: bool,
+    /// Tepe's own taskbar in place of Windows' one
+    pub custom_bar: bool,
 }
 
 pub const CLIP_MB: [u32; 4] = [100, 250, 500, 1000];
@@ -255,6 +261,9 @@ pub fn settings() -> Settings {
         gestures: g(w!("Gestures"), true),
         clip_mem: reg_dword(KEY, w!("ClipMem")).unwrap_or(0).min(3),
         monitor: reg_dword(KEY, w!("Monitor")).unwrap_or(0).min(8),
+        leagues: reg_dword(KEY, w!("Leagues")).unwrap_or(0b11),
+        all_goals: g(w!("AllGoals"), false),
+        custom_bar: g(w!("CustomBar"), false),
     }
 }
 
@@ -265,6 +274,8 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("Gestures"), s.gestures as u32);
     set_reg_dword(KEY, w!("ClipMem"), s.clip_mem);
     set_reg_dword(KEY, w!("Monitor"), s.monitor);
+    set_reg_dword(KEY, w!("Leagues"), s.leagues);
+    set_reg_dword(KEY, w!("AllGoals"), s.all_goals as u32);
     for (n, v) in [
         (w!("Position"), s.bottom_right),
         (w!("Cover"), s.cover),
@@ -276,6 +287,7 @@ pub fn save(s: &Settings) {
         (w!("GameHide"), s.game_hide),
         (w!("Wake"), s.wake),
         (w!("Speak"), s.speak),
+        (w!("CustomBar"), s.custom_bar),
     ] {
         set_reg_dword(KEY, n, v as u32);
     }

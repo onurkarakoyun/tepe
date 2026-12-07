@@ -22,6 +22,7 @@ pub enum Purpose {
     Note,
     Calendar,
     Calc,
+    Teams,
 }
 
 struct Box_ {
@@ -69,6 +70,10 @@ fn submit() {
         }
         Purpose::Note => crate::extras::add_note(&text),
         Purpose::Calc => crate::tools::calc(state::overlay(), &text),
+        Purpose::Teams => {
+            crate::football::set_teams(&text);
+            settings_win::refresh();
+        }
         Purpose::Calendar => {
             if !text.trim().is_empty() {
                 crate::extras::set_calendar_url(&text);
@@ -146,6 +151,7 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
         Purpose::ApiKey => (0x2B2B2B, "API anahtarını yapıştır ve Enter'a bas", WINDOW_STYLE(ES_PASSWORD as u32)),
         Purpose::Note => (0x1C1C1F, "Not yaz…  (Enter kaydeder, Esc kapatır)", WINDOW_STYLE(0)),
         Purpose::Calc => (0x1C1C1F, "İşlemi yaz: 1250 x 1,18  ·  200 + %15  ·  sqrt 2  (Enter)", WINDOW_STYLE(0)),
+        Purpose::Teams => (0x2B2B2B, "Takımları virgülle yaz: Galatasaray, Fenerbahçe, Real Madrid (Enter)", WINDOW_STYLE(0)),
         Purpose::Calendar => (0x2B2B2B, "Takvimin gizli iCal adresini yapıştır ve Enter'a bas", WINDOW_STYLE(ES_PASSWORD as u32)),
     };
     unsafe {
@@ -204,6 +210,10 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
         let _ = SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 .0 as usize)), Some(LPARAM(1)));
         let cue: Vec<u16> = hint.encode_utf16().chain(Some(0)).collect();
         let _ = SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        if purpose == Purpose::Teams {
+            let cur: Vec<u16> = crate::football::teams().join(", ").encode_utf16().chain(Some(0)).collect();
+            let _ = SetWindowTextW(edit, PCWSTR(cur.as_ptr()));
+        }
         let brush = CreateSolidBrush(COLORREF(bg));
         BOX.with(|b| *b.borrow_mut() = Some(Box_ { win, edit, purpose, _font: font, brush, bg }));
         let _ = ShowWindow(win, SW_SHOW);

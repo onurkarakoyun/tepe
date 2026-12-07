@@ -571,7 +571,7 @@ pub fn today() -> (i64, i32) {
 }
 
 /// Local time minus UTC, in minutes.
-fn utc_offset() -> i32 {
+pub fn utc_offset() -> i32 {
     let mut tz = TIME_ZONE_INFORMATION::default();
     let r = unsafe { GetTimeZoneInformation(&mut tz) };
     let bias = tz.Bias + if r == 2 { tz.DaylightBias } else { tz.StandardBias };

@@ -1,5 +1,6 @@
 //! Little everyday tools in the island's Araçlar tab: keep awake, screenshot,
-//! color under the cursor, calculator, stopwatch and voice memos.
+//! color under the cursor, calculator, stopwatch, voice memos, screen
+//! recording and a ping monitor.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -343,5 +344,71 @@ mod tests {
         assert_eq!(eval("2(3+1)"), Some(8.0));
         assert_eq!(eval("sqrt 16"), Some(4.0));
         assert_eq!(eval("2+"), None);
+    }
+}
+
+// ---- screen recording ----------------------------------------------------------
+
+/// Game Bar's recorder (Win+Alt+R) for the window in front.
+pub fn record_screen() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_MENU, VK_R};
+    crate::taskbar::keys(&[VK_LWIN, VK_MENU, VK_R]);
+}
+
+// ---- ping ----------------------------------------------------------------------
+
+pub struct Ping {
+    pub on: bool,
+    /// last round trips in ms (None = lost)
+    pub history: Vec<Option<u32>>,
+}
+
+pub static PING: Mutex<Ping> = Mutex::new(Ping { on: false, history: Vec::new() });
+
+/// Starts or stops pinging 1.1.1.1 every two seconds.
+pub fn ping_toggle() {
+    let start = {
+        let mut p = PING.lock().unwrap();
+        p.on = !p.on;
+        if p.on {
+            p.history.clear();
+        }
+        p.on
+    };
+    if start {
+        std::thread::spawn(|| loop {
+            if !PING.lock().unwrap().on {
+                return;
+            }
+            let ms = ping_once(0x0101_0101);
+            {
+                let mut p = PING.lock().unwrap();
+                if !p.on {
+                    return;
+                }
+                p.history.push(ms);
+                if p.history.len() > 30 {
+                    p.history.remove(0);
+                }
+            }
+            state::post(state::WM_APP_UPDATE);
+            std::thread::sleep(Duration::from_secs(2));
+        });
+    }
+}
+
+fn ping_once(addr: u32) -> Option<u32> {
+    use windows::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+    unsafe {
+        let h = IcmpCreateFile().ok()?;
+        let data = *b"tepe-ping-------";
+        let mut buf = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + data.len() + 8];
+        let n = IcmpSendEcho(h, addr, data.as_ptr() as *const _, data.len() as u16, None, buf.as_mut_ptr() as *mut _, buf.len() as u32, 1500);
+        let _ = IcmpCloseHandle(h);
+        if n == 0 {
+            return None;
+        }
+        let r = &*(buf.as_ptr() as *const ICMP_ECHO_REPLY);
+        (r.Status == 0).then_some(r.RoundTripTime)
     }
 }
