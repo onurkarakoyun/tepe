@@ -54,6 +54,7 @@ enum Act {
     Batteries,
     Alert,
     Autostart,
+    Update,
     ClaudeHooks,
     ClaudeAlert,
     Close,
@@ -640,6 +641,20 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 &mut y,
                 vec![
                     row("Windows ile başlat", None, Ctrl::Toggle(state::autostart_enabled(), Act::Autostart)),
+                    {
+                        use crate::update::{Status, VERSION};
+                        let (label, button) = match crate::update::status() {
+                            Status::Idle => (format!("Sürüm {VERSION}"), "Denetle"),
+                            Status::Checking => (format!("Sürüm {VERSION} · denetleniyor…"), "Bekle…"),
+                            Status::UpToDate => (format!("Sürüm {VERSION} · en güncel sürüm"), "Denetle"),
+                            Status::Available(t) => (format!("Sürüm {VERSION} · {t} hazır"), "Güncelle"),
+                            Status::Downloading(t) => (format!("{t} indiriliyor, birazdan yeniden açılır…"), "Bekle…"),
+                            Status::Error(e) => (format!("Sürüm {VERSION} · {e}"), "Tekrar dene"),
+                        };
+                        let mut r = row(&label, Some("Güncellemeleri denetle: GitHub'daki son sürümü indirip kurar, ayarlar korunur"), Ctrl::Button(button, Act::Update));
+                        r.icon = Some("\u{E895}");
+                        r
+                    },
                     row(
                         "Oyunlarda gizlen ve dur",
                         Some("Tam ekran oyun ya da video açıkken kaybolur, arka planda çalışmaz"),
@@ -803,6 +818,16 @@ fn apply(h: HWND, a: Act) {
                 unsafe {
                     MessageBoxW(Some(h), windows::core::PCWSTR(text.as_ptr()), w!("Tepe"), MB_ICONWARNING);
                 }
+            }
+            refresh();
+            return;
+        }
+        Act::Update => {
+            use crate::update::Status;
+            match crate::update::status() {
+                Status::Available(_) => crate::update::install(),
+                Status::Checking | Status::Downloading(_) => {}
+                _ => crate::update::check(false),
             }
             refresh();
             return;

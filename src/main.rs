@@ -22,6 +22,7 @@ mod state;
 mod sysmon;
 mod taskbar;
 mod todo;
+mod update;
 mod tools;
 mod tray;
 mod usage;

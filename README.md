@@ -67,7 +67,9 @@ Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 
 ## Güncelleme ve kaldırma
 
-- **Güncelle:** yeni `tepe.exe`'yi indirip çift tıkla. Eski sürümü kapatır, yerine geçer. Ayarlar, Gemini anahtarı, takvimler, notlar ve yapılacaklar korunur.
+- **Güncelle:** Ayarlar › Genel › *Güncellemeleri denetle*. Yeni sürüm varsa düğme *Güncelle* olur; basınca Tepe son `tepe.exe`'yi indirir, kendini kapatıp yenisiyle açılır. Tepe ayrıca açılıştan bir dakika sonra ve günde iki kez kendisi bakar, yeni sürüm çıkınca bildirim gönderir. Ayarlar, Gemini anahtarı, takvimler, notlar ve yapılacaklar korunur.
+  - Depo gizliyken güncelleme [GitHub CLI](https://cli.github.com) (`gh auth login` yapılmış) üzerinden indirilir; depo herkese açıksa gerek yoktur.
+  - Elle de olur: yeni `tepe.exe`'yi indirip çift tıkla.
 - **Kaldır:** Ayarlar › Genel › *Windows ile başlat*'ı kapat, sonra *Çıkış*. Ardından `%LOCALAPPDATA%\Programs\Tepe` klasörünü ve Masaüstü/Başlat menüsündeki kısayolları sil. Ayarları da silmek istersen: `HKCU\Software\Tepe` kayıt defteri anahtarı ve `%APPDATA%\Tepe` klasörü.
 
 ## Neler var
@@ -153,6 +155,7 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 | `claude.rs` | Claude Code hook'ları ve oturum durumu |
 | `sysmon.rs` | CPU, GPU, RAM, disk, ağ |
 | `install.rs` | Tek dosyadan kurulum ve güncelleme |
+| `update.rs` | GitHub Releases'tan güncelleme denetimi ve kurulumu |
 | `crash.rs` | Çökme kaydı (`%LOCALAPPDATA%\Tepe\cokme.txt`) |
 
 ### Hata ayıklama

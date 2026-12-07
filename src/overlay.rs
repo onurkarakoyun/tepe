@@ -1972,6 +1972,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             Icon::Battery => ("\u{E850}", 0xF5B83B, &f.small_icon),
                             Icon::Timer => ("\u{E916}", 0xF7B08C, &f.small_icon),
                             Icon::Todo => ("\u{E73A}", 0x9AD0A0, &f.small_icon),
+                            Icon::Update => ("\u{E896}", 0x7FB8FF, &f.small_icon),
                         };
                         if g.is_empty() {
                             c.fill_rrect((ml + si(12)) as f32, (y + hgt / 2 - si(6)) as f32, sf(9.0), sf(12.0), sf(2.0), col, ae);
@@ -4094,7 +4095,9 @@ fn on_click(h: HWND, lp: LPARAM) {
         }
         Some(Hit::NotifOpen(i)) => {
             let link = crate::notifs::NOTIFS.lock().unwrap().get(i).and_then(|n| n.link.clone());
-            if let Some((kind, id)) = link.as_deref().and_then(|l| l.split_once(':')) {
+            if link.as_deref() == Some("update:") {
+                settings_win::open_page(9);
+            } else if let Some((kind, id)) = link.as_deref().and_then(|l| l.split_once(':')) {
                 UI.with(|u| {
                     let mut u = u.borrow_mut();
                     u.tab = Tab::Football;
@@ -4661,6 +4664,7 @@ pub fn run() {
         crate::taskbar::init();
         crate::usage::spawn();
         extras::spawn_weather();
+        crate::update::spawn();
         extras::watch_clipboard(h);
         let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
         let _ = RegisterHotKey(Some(h), HOTKEY_TALK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
