@@ -16,6 +16,7 @@ pub enum Icon {
     Claude,
     Battery,
     Timer,
+    Todo,
 }
 
 #[derive(Clone)]

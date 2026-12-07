@@ -183,6 +183,8 @@ enum Tab {
     Notifs,
     System,
     Devices,
+    Weather,
+    Todo,
 }
 
 /// Where the Futbol tab has been, so the back button retraces it.
@@ -232,6 +234,11 @@ enum Hit {
     FbSub(u8),
     NotifOpen(usize),
     NotifClear,
+    /// Hava: 0 hourly, 1 seven days
+    WxSub(u8),
+    TodoAdd,
+    TodoToggle(usize),
+    TodoDel(usize),
 }
 
 struct Ui {
@@ -279,6 +286,7 @@ struct Ui {
     /// Futbol: the pages opened from the list, and the match page's sub-tab
     fb_nav: Vec<FbPage>,
     fb_sub: u8,
+    wx_sub: u8,
     /// Nova's chat length and error last seen, to tell a new answer from other news
     gem_seen: (usize, bool),
     cal_sel: Option<i64>,
@@ -327,6 +335,7 @@ impl Default for Ui {
             tool_view: 0,
             fb_nav: Vec::new(),
             fb_sub: 0,
+            wx_sub: 0,
             gem_seen: (0, false),
             cal_sel: None,
             drag_val: 0.0,
@@ -477,6 +486,8 @@ struct Fonts {
     icon_big: Font,
     small_icon: Font,
     sym: Font,
+    sym_big: Font,
+    clock: Font,
 }
 
 thread_local! {
@@ -522,6 +533,8 @@ impl Fonts {
             icon_big: Font::new(s(16), 400, ic),
             small_icon: Font::new(s(11), 400, ic),
             sym: Font::new(s(14), 400, w!("Segoe UI Symbol")),
+            sym_big: Font::new(s(34), 400, w!("Segoe UI Symbol")),
+            clock: Font::new(s(40), 600, disp),
         }
     }
 }
@@ -1032,7 +1045,7 @@ fn greeting(hour: u16) -> &'static str {
     }
 }
 
-const TABS: [(Tab, &str, &str, bool); 13] = [
+const TABS: [(Tab, &str, &str, bool); 15] = [
     (Tab::Home, ICON_HOME, "Genel", false),
     (Tab::Music, ICON_MUSIC, "Müzik", false),
     (Tab::Claude, SYM_CLAUDE, "Claude", true),
@@ -1046,6 +1059,8 @@ const TABS: [(Tab, &str, &str, bool); 13] = [
     (Tab::Notifs, "\u{EA8F}", "Bildirim", false),
     (Tab::System, ICON_SYS, "Sistem", false),
     (Tab::Devices, ICON_DEVICES, "Cihazlar", false),
+    (Tab::Weather, "\u{26C5}", "Hava", true),
+    (Tab::Todo, "\u{E73A}", "Yapılacak", false),
 ];
 
 /// Card background used across the tabs.
@@ -1141,7 +1156,6 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let pw = lerp(cw as f32, ew as f32, t);
     let ph = lerp(ch as f32, eh as f32, t);
     let pr = lerp(sf(14.0), sf(28.0), t);
-    let er = lerp(sf(9.0), sf(14.0), t);
     let side = si(30); // room for ears and shadow
     let ww = pw.ceil() as i32 + side * 2;
     let wh = ph.ceil() as i32 + si(26);
@@ -1171,11 +1185,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
         // a soft halo all the way round
         c.glow(px, -pr, pw, ph + pr, pr, sf(10.0), rc, 0.45 * k);
     }
-    // top to bottom, so both sides match and the ears blend in
+    // top to bottom, darker below
     c.fill_rrect_vgrad(px, -pr, pw, ph + pr, pr, c1, c2, alpha);
-    let top = lerp_color(c1, c2, pr / (ph + pr));
-    c.ear(px, er, true, top, alpha);
-    c.ear(px + pw, er, false, top, alpha);
     if let Some(rc) = rim {
         // and a colored edge on the sides and bottom
         c.stroke_rrect(px, -pr, pw, ph + pr, pr, sf(1.6), rc, 0.6 + 0.35 * k);
@@ -1266,9 +1277,14 @@ fn render_island(h: HWND, e: &Env) -> bool {
             Some(w) => format!("{date}  /  {}", upper(&w)),
             None => date,
         };
-        c.text(ex + pad, hy, si(320), hh, &date, &f.label, WHITE, ae * 0.55, Align::Left);
+        if tab != Tab::Home {
+            c.text(ex + pad, hy, si(320), hh, &date, &f.label, WHITE, ae * 0.55, Align::Left);
+        }
         let clock = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
-        c.text(ex + ew - pad - si(80), hy, si(80), hh, &clock, &f.label, WHITE, ae * 0.75, Align::Right);
+        // Genel shows the time big; the header keeps it everywhere else
+        if tab != Tab::Home {
+            c.text(ex + ew - pad - si(80), hy, si(80), hh, &clock, &f.label, WHITE, ae * 0.75, Align::Right);
+        }
         // the PC's volume, always at hand next to the clock
         {
             let lv = *audio::LEVELS.lock().unwrap();
@@ -1356,12 +1372,23 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let mh = mb - mt;
         match tab {
             Tab::Home => {
-                c.text(ml, mt, mw, si(24), greeting(lt.wHour), &f.title_big, WHITE, ae, Align::Left);
+                // the time, big, with the greeting and the day beside it
+                let ch2 = si(44);
+                let hm = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
+                c.text(ml - si(2), mt - si(6), si(160), ch2, &hm, &f.clock, WHITE, ae, Align::Left);
+                let gx = ml + c.measure(&hm, &f.clock) + si(14);
+                const DAYS_FULL: [&str; 7] = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
+                c.text(gx, mt, mr - gx, si(18), greeting(lt.wHour), &f.title, WHITE, ae * 0.9, Align::Left);
+                let mut day = format!("{}, {} {}", DAYS_FULL[lt.wDayOfWeek as usize % 7], lt.wDay, MONTHS_FULL[(lt.wMonth as usize + 11) % 12]);
+                if let Some(w) = extras::weather_text() {
+                    day = format!("{day} · {w}");
+                }
+                c.text(gx, mt + si(18), mr - gx, si(16), &day, &f.sub, WHITE, ae * 0.55, Align::Left);
                 // the cards picked in the settings: a full one takes a row, halves pair up
                 let size = |i: usize| (e.set.home_sizes >> (2 * i)) & 3;
                 let mut rows: Vec<Vec<usize>> = Vec::new();
                 let mut open_half: Option<usize> = None;
-                for i in (0..HOME_WIDGETS.len()).filter(|&i| size(i) > 0) {
+                for i in crate::state::order(e.set.home_order, HOME_WIDGETS.len()).into_iter().filter(|&i| size(i) > 0) {
                     if size(i) >= 2 {
                         rows.push(vec![i]);
                     } else if let Some(r) = open_half.take() {
@@ -1371,12 +1398,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         rows.push(vec![i]);
                     }
                 }
-                let top = mt + si(30);
+                let top = mt + ch2 + si(4);
                 let gap = si(8);
                 if rows.is_empty() {
                     c.text(ml, top, mw, si(20), "Kart yok · Ayarlar › Ana sayfa'dan ekle", &f.sub, WHITE, ae * 0.5, Align::Left);
                 }
-                let vis = rows.len().clamp(1, 3);
+                let vis = rows.len().clamp(1, 2);
                 let rh = (mb - top - gap * (vis as i32 - 1)) / vis as i32;
                 let start = UI.with(|u| u.borrow().list_scroll).min(rows.len().saturating_sub(vis));
                 UI.with(|u| u.borrow_mut().list_len = rows.len().saturating_sub(vis));
@@ -1936,6 +1963,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             Icon::Claude => (SYM_CLAUDE, 0xE8916A, &f.sym),
                             Icon::Battery => ("\u{E850}", 0xF5B83B, &f.small_icon),
                             Icon::Timer => ("\u{E916}", 0xF7B08C, &f.small_icon),
+                            Icon::Todo => ("\u{E73A}", 0x9AD0A0, &f.small_icon),
                         };
                         if g.is_empty() {
                             c.fill_rrect((ml + si(12)) as f32, (y + hgt / 2 - si(6)) as f32, sf(9.0), sf(12.0), sf(2.0), col, ae);
@@ -2225,7 +2253,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             ("\u{E8BD}", "AI sohbet", "Nova".into(), false, ToolAct::AiChat),
                         ];
                         let hidden = e.set.tools_hidden;
-                        let tiles: Vec<_> = tiles.into_iter().enumerate().filter(|(i, _)| hidden & (1 << i) == 0).map(|(_, t)| t).collect();
+                        let mut slots: Vec<_> = tiles.into_iter().map(Some).collect();
+                        let tiles: Vec<_> = crate::state::order(e.set.tool_order, slots.len()).into_iter().filter(|&i| hidden & (1 << i) == 0).filter_map(|i| slots[i].take()).collect();
                         let cols = e.set.tool_cols.clamp(3, 5) as i32;
                         let per_page = cols as usize * 2;
                         let pages = tiles.len().div_ceil(per_page).max(1);
@@ -2287,6 +2316,166 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 }
                 // the calculator's box opens along the bottom row
                 UI.with(|u| u.borrow_mut().ask_rect = RECT { left: ml, top: mb - si(34), right: mr, bottom: mb });
+            }
+            Tab::Weather => match extras::weather() {
+                None => {
+                    c.text(ml, mt + si(24), mw, si(22), "Hava durumu alınıyor…", &f.title, WHITE, ae * 0.85, Align::Left);
+                    c.text(ml, mt + si(46), mw, si(18), "Open-Meteo · birkaç saniye sürebilir", &f.sub, WHITE, ae * 0.5, Align::Left);
+                }
+                Some(w) => {
+                    // now: glyph, temperature, sky, today's range
+                    let gh = si(42);
+                    let (g, gc) = wx_glyph(w.code, w.is_day);
+                    c.text(ml - si(4), mt - si(2), si(50), gh, g, &f.sym_big, gc, ae, Align::Center);
+                    let temp = format!("{:.0}°", w.temp);
+                    let tx = ml + si(52);
+                    c.text(tx, mt - si(2), si(100), gh, &temp, &f.big_left, WHITE, ae, Align::Left);
+                    let sx = tx + c.measure(&temp, &f.big_left) + si(12);
+                    c.text(sx, mt + si(4), si(220), si(18), extras::sky(w.code), &f.title, WHITE, ae, Align::Left);
+                    let range = match w.daily.first() {
+                        Some(d) => format!("Bağcılar · En yüksek {:.0}° · En düşük {:.0}°", d.1, d.2),
+                        None => "Bağcılar".into(),
+                    };
+                    c.text(sx, mt + si(22), mw - (sx - ml) - si(150), si(16), &range, &f.sub, WHITE, ae * 0.55, Align::Left);
+                    // Saatlik / 7 gün
+                    let sub = UI.with(|u| u.borrow().wx_sub).min(1);
+                    let pw = si(64);
+                    let ph = si(24);
+                    for (k, lbl) in ["Saatlik", "7 gün"].iter().enumerate() {
+                        let x = mr - (2 - k as i32) * (pw + si(4)) + si(4);
+                        let on = k as u8 == sub;
+                        c.fill_rrect(x as f32, (mt + si(4)) as f32, pw as f32, ph as f32, ph as f32 / 2.0, WHITE, if on { 0.18 } else { 0.06 } * ae);
+                        c.text(x, mt + si(4), pw, ph, lbl, &f.label, WHITE, ae * if on { 1.0 } else { 0.6 }, Align::Center);
+                        hits.push((RECT { left: x, top: mt + si(4), right: x + pw, bottom: mt + si(4) + ph }, Hit::WxSub(k as u8)));
+                    }
+                    // details on one line: dim label, bright value
+                    let dy = mt + gh + si(2);
+                    let hm = |m: i32| format!("{:02}:{:02}", m / 60, m % 60);
+                    let cells = [
+                        ("Hissedilen", format!("{:.0}°", w.feels)),
+                        ("Nem", format!("%{:.0}", w.humidity)),
+                        ("Rüzgar", format!("{:.0} km/s", w.wind)),
+                        ("UV", format!("{:.0}", w.uv)),
+                        ("Gün", format!("{} – {}", hm(w.sunrise), hm(w.sunset))),
+                    ];
+                    let mut x = ml;
+                    for (l, v) in cells.iter() {
+                        let lw2 = c.measure(l, &f.small);
+                        let vw = c.measure(v, &f.label);
+                        if x + lw2 + vw + si(6) > mr {
+                            break;
+                        }
+                        c.text(x, dy, lw2 + si(2), si(16), l, &f.small, WHITE, ae * 0.5, Align::Left);
+                        c.text(x + lw2 + si(5), dy, vw + si(2), si(16), v, &f.label, WHITE, ae * 0.9, Align::Left);
+                        x += lw2 + vw + si(18);
+                    }
+                    // the forecast columns
+                    let fy = dy + si(22);
+                    let fh = mb - fy;
+                    let rain_col = 0x7FB8FF;
+                    let (n, start) = if sub == 0 {
+                        let per = 8usize;
+                        let start = UI.with(|u| u.borrow().list_scroll).min(w.hourly.len().saturating_sub(per));
+                        UI.with(|u| u.borrow_mut().list_len = w.hourly.len().saturating_sub(per));
+                        (per, start)
+                    } else {
+                        UI.with(|u| u.borrow_mut().list_len = 0);
+                        (w.daily.len().max(1), 0)
+                    };
+                    let gap = si(6);
+                    let colw = (mw - gap * (n as i32 - 1)) / n as i32;
+                    let lh = si(15);
+                    let ry = fy + si(3) + lh;
+                    for k in 0..n {
+                        let x = ml + k as i32 * (colw + gap);
+                        // (label, code, is day, main °, second °, rain %)
+                        let (lbl, code, day, t1, t2, rain) = if sub == 0 {
+                            let Some((hr, t, code, rain)) = w.hourly.get(start + k) else { break };
+                            let lbl = if start + k == 0 { "Şimdi".to_string() } else { format!("{hr:02}:00") };
+                            (lbl, *code, *hr * 60 >= w.sunrise && *hr * 60 < w.sunset, *t, None, *rain)
+                        } else {
+                            let Some((d, mx, mn, code, rain)) = w.daily.get(k) else { break };
+                            let lbl = if k == 0 { "Bugün".to_string() } else { DAYS[(extras::weekday(*d) as usize + 1) % 7].to_string() };
+                            (lbl, *code, true, *mx, Some(*mn), *rain)
+                        };
+                        let first = start + k == 0;
+                        c.fill_rrect(x as f32, fy as f32, colw as f32, fh as f32, sf(10.0), WHITE, if first { 0.12 } else { 0.06 } * ae);
+                        c.text(x, fy + si(3), colw, lh, &lbl, &f.small, WHITE, ae * if first { 0.95 } else { 0.55 }, Align::Center);
+                        // glyph and temperature(s), centred together
+                        let (g, gc) = wx_glyph(code, day);
+                        let gw = si(18);
+                        let s1 = format!("{t1:.0}°");
+                        let s2 = t2.map(|v| format!("{v:.0}°")).unwrap_or_default();
+                        let w1 = c.measure(&s1, &f.title);
+                        let w2 = if s2.is_empty() { 0 } else { c.measure(&s2, &f.sub) + si(4) };
+                        let x0 = x + (colw - (gw + si(3) + w1 + w2)) / 2;
+                        c.text(x0, ry, gw, si(20), g, &f.sym, gc, ae, Align::Center);
+                        c.text(x0 + gw + si(3), ry, w1 + si(2), si(20), &s1, &f.title, WHITE, ae, Align::Left);
+                        if !s2.is_empty() {
+                            c.text(x0 + gw + si(3) + w1 + si(4), ry, w2, si(20), &s2, &f.sub, WHITE, ae * 0.5, Align::Left);
+                        }
+                        if rain > 0 && ry + si(20) + lh <= fy + fh {
+                            c.text(x, ry + si(20), colw, lh, &format!("%{rain}"), &f.small, rain_col, ae * 0.9, Align::Center);
+                        }
+                    }
+                }
+            },
+            Tab::Todo => {
+                let ts = crate::todo::all();
+                let ord = crate::todo::sorted(&ts);
+                let ah = si(32);
+                let ay = mb - ah;
+                let area = ay - si(8) - mt;
+                if ts.is_empty() {
+                    c.text(ml, mt + si(10), mw, si(22), "Yapılacak yok", &f.title, WHITE, ae * 0.85, Align::Left);
+                    c.text(ml, mt + si(32), mw, si(18), "Sona bir tarih yazarsan o gün hatırlatırım: yarın 14:30 · cuma · 15.12", &f.sub, WHITE, ae * 0.45, Align::Left);
+                } else {
+                    let rh = si(30);
+                    let per = (area / rh).max(1) as usize;
+                    let start = UI.with(|u| u.borrow().list_scroll).min(ord.len().saturating_sub(per));
+                    UI.with(|u| u.borrow_mut().list_len = ord.len().saturating_sub(per));
+                    let (today, now) = extras::today();
+                    for (k, &i) in ord.iter().enumerate().skip(start).take(per) {
+                        let t = &ts[i];
+                        let y = mt + (k - start) as i32 * rh;
+                        let h = rh - si(4);
+                        // the box
+                        let bs = si(16);
+                        let bx = ml + si(2);
+                        let byy = y + (h - bs) / 2;
+                        if t.done {
+                            c.fill_rrect(bx as f32, byy as f32, bs as f32, bs as f32, sf(4.0), 0x5BD68A, ae);
+                            c.text(bx, byy, bs, bs, "\u{E73E}", &f.small_icon, 0x101010, ae, Align::Center);
+                        } else {
+                            c.stroke_rrect(bx as f32, byy as f32, bs as f32, bs as f32, sf(4.0), sf(1.5), WHITE, 0.55 * ae);
+                        }
+                        hits.push((RECT { left: ml, top: y, right: ml + si(28), bottom: y + h }, Hit::TodoToggle(i)));
+                        // when
+                        let (lbl, col) = todo_due(t, today, now);
+                        let lw = if lbl.is_empty() { 0 } else { c.measure(&lbl, &f.small) + si(16) };
+                        let xw = si(28);
+                        let tx = ml + si(28);
+                        let tw = mw - si(28) - lw - xw - si(6);
+                        scroll_text(&mut c, tx, y, tw, h, &t.text, &f.body, WHITE, ae * if t.done { 0.4 } else { 0.92 }, e.dpi);
+                        if t.done {
+                            let sw2 = c.measure(&t.text, &f.body).min(tw);
+                            c.fill_rrect(tx as f32, (y + h / 2) as f32, sw2 as f32, sf(1.0), 0.0, WHITE, 0.4 * ae);
+                        }
+                        if !lbl.is_empty() {
+                            let px = mr - xw - lw;
+                            c.fill_rrect(px as f32, (y + si(4)) as f32, (lw - si(4)) as f32, (h - si(8)) as f32, sf(8.0), col, 0.16 * ae);
+                            c.text(px, y, lw - si(4), h, &lbl, &f.small, col, ae, Align::Center);
+                        }
+                        c.text(mr - si(26), y, si(24), h, ICON_CLEAR, &f.icon, WHITE, ae * 0.4, Align::Center);
+                        hits.push((RECT { left: mr - xw, top: y, right: mr, bottom: y + h }, Hit::TodoDel(i)));
+                    }
+                }
+                c.fill_rrect(ml as f32, ay as f32, mw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
+                c.text(ml + si(14), ay, si(20), ah, "\u{E710}", &f.icon, 0x9AD0A0, ae, Align::Left);
+                c.text(ml + si(40), ay, mw - si(60), ah, "Yapılacak ekle…  (sona tarih: yarın 14:30 · cuma · 15.12)", &f.sub, WHITE, ae * 0.5, Align::Left);
+                let r = RECT { left: ml, top: ay, right: mr, bottom: ay + ah };
+                hits.push((r, Hit::TodoAdd));
+                UI.with(|u| u.borrow_mut().ask_rect = r);
             }
             Tab::Notes => {
                 let notes = extras::notes();
@@ -2408,6 +2597,21 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
         Tab::Clipboard => (extras::CLIPS.lock().unwrap().len().to_string(), "KOPYA".into(), 0x7FB8FF),
         Tab::Notifs => (crate::notifs::NOTIFS.lock().unwrap().len().to_string(), "BİLDİRİM".into(), 0xF7B08C),
         Tab::Notes => (extras::notes().len().to_string(), "NOT".into(), 0xF7B08C),
+        Tab::Weather => match extras::weather() {
+            Some(w) => (format!("{:.0}°", w.temp), upper(extras::sky(w.code)), wx_glyph(w.code, w.is_day).1),
+            None => ("—".into(), "HAVA".into(), grey),
+        },
+        Tab::Todo => {
+            let (today, now) = extras::today();
+            let ts = crate::todo::all();
+            let open = ts.iter().filter(|t| !t.done).count();
+            let late = ts.iter().filter(|t| !t.done && t.due.is_some_and(|d| d < today || (d == today && t.time.is_some_and(|m| m <= now)))).count();
+            if late > 0 {
+                (late.to_string(), "GECİKEN".into(), 0xFF6B6B)
+            } else {
+                (open.to_string(), "YAPILACAK".into(), 0x9AD0A0)
+            }
+        }
         Tab::Football => {
             use crate::football::Phase;
             let ms = crate::football::MATCHES.lock().unwrap().clone().unwrap_or_default();
@@ -3165,7 +3369,50 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     }
 }
 /// Genel's cards, in their order; settings sizes each one.
-pub const HOME_WIDGETS: [&str; 10] = ["Müzik", "Claude", "Nova", "Takvim", "Hava", "Futbol", "Sistem", "Piller", "Sayaç", "Bildirimler"];
+pub const HOME_WIDGETS: [&str; 11] = ["Müzik", "Claude", "Nova", "Takvim", "Hava", "Futbol", "Sistem", "Piller", "Sayaç", "Bildirimler", "Yapılacaklar"];
+
+/// A weather code as a Segoe UI Symbol glyph and its color.
+fn wx_glyph(code: u32, day: bool) -> (&'static str, u32) {
+    match code {
+        0 if day => ("\u{2600}", 0xFFD15C),
+        0 => ("\u{263E}", 0xC9D4FF),
+        1 | 2 => ("\u{26C5}", 0xFFE08A),
+        51..=67 | 80..=82 => ("\u{2602}", 0x7FB8FF),
+        71..=77 | 85 | 86 => ("\u{2744}", 0xE0F0FF),
+        95..=99 => ("\u{26A1}", 0xFFD15C),
+        _ => ("\u{2601}", 0xC9C9C9),
+    }
+}
+
+/// When a to-do is due, as a short label and its color.
+fn todo_due(t: &crate::todo::Todo, today: i64, now: i32) -> (String, u32) {
+    let Some(d) = t.due else { return (String::new(), 0) };
+    let day = match d - today {
+        0 => "Bugün".to_string(),
+        1 => "Yarın".to_string(),
+        -1 => "Dün".to_string(),
+        2..=6 => DAYS[(extras::weekday(d) as usize + 1) % 7].to_string(),
+        _ => {
+            let (_, m, dd) = extras::civil_from_days(d);
+            format!("{dd} {}", MONTHS[(m as usize + 11) % 12])
+        }
+    };
+    let txt = match t.time {
+        Some(m) => format!("{day} {:02}:{:02}", m / 60, m % 60),
+        None => day,
+    };
+    let late = d < today || (d == today && t.time.is_some_and(|m| m <= now));
+    let col = if t.done {
+        0x9A9A9A
+    } else if late {
+        0xFF6B6B
+    } else if d == today {
+        0xF7B08C
+    } else {
+        0x7FB8FF
+    };
+    (txt, col)
+}
 /// music full, Claude and Nova half
 pub const HOME_DEFAULT: u32 = 2 | (1 << 2) | (1 << 4);
 
@@ -3199,7 +3446,30 @@ fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String,
             }
             None => ("\u{E787}", grey, "Takvim".into(), "Yaklaşan bir şey yok".into(), Some(Tab::Calendar)),
         },
-        4 => ("\u{E753}", 0x7FB8FF, "Hava".into(), extras::weather_text().unwrap_or_else(|| "—".into()), None),
+        4 => match extras::weather() {
+            Some(w) => {
+                let (_, col) = wx_glyph(w.code, w.is_day);
+                let lbl = match w.daily.first() {
+                    Some(d) => format!("Hava · {:.0}° / {:.0}°", d.1, d.2),
+                    None => "Hava".into(),
+                };
+                ("\u{E753}", col, lbl, format!("{:.0}° {}", w.temp, extras::sky(w.code)), Some(Tab::Weather))
+            }
+            None => ("\u{E753}", grey, "Hava".into(), "—".into(), Some(Tab::Weather)),
+        },
+        10 => {
+            let ts = crate::todo::all();
+            let open: Vec<_> = crate::todo::sorted(&ts).into_iter().filter(|&i| !ts[i].done).collect();
+            match open.first() {
+                Some(&i) => {
+                    let (today, now) = extras::today();
+                    let (when, col) = todo_due(&ts[i], today, now);
+                    let lbl = if when.is_empty() { format!("Yapılacak · {}", open.len()) } else { format!("Yapılacak · {when}") };
+                    ("\u{E73A}", if when.is_empty() { 0x9AD0A0 } else { col }, lbl, ts[i].text.clone(), Some(Tab::Todo))
+                }
+                None => ("\u{E73A}", grey, "Yapılacaklar".into(), "Hepsi tamam".into(), Some(Tab::Todo)),
+            }
+        }
         5 => {
             use crate::football::Phase;
             let ms = crate::football::MATCHES.lock().unwrap().clone().unwrap_or_default();
@@ -3310,6 +3580,7 @@ pub fn settings_preview(page: Option<usize>) {
     let tab = page.and_then(|p| match p {
         0 | 8 => Some(Tab::Home),
         1 => Some(Tab::Music),
+        3 => Some(Tab::Calendar),
         4 => Some(Tab::Claude),
         6 => Some(Tab::Football),
         7 => Some(Tab::Tools),
@@ -3878,6 +4149,23 @@ fn on_click(h: HWND, lp: LPARAM) {
             render();
         }
         Some(Hit::NoteAdd) => open_input(Purpose::Note),
+        Some(Hit::TodoAdd) => open_input(Purpose::Todo),
+        Some(Hit::TodoToggle(i)) => {
+            crate::todo::toggle(i);
+            render();
+        }
+        Some(Hit::TodoDel(i)) => {
+            crate::todo::remove(i);
+            render();
+        }
+        Some(Hit::WxSub(k)) => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.wx_sub = k;
+                u.list_scroll = 0;
+            });
+            render();
+        }
         Some(Hit::NoteDel(i)) => {
             extras::remove_note(i);
             render();
@@ -3900,7 +4188,7 @@ fn on_wheel(h: HWND, wp: WPARAM) {
     let list = h == state::island()
         && UI.with(|u| {
             let u = u.borrow();
-            matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes | Tab::Football | Tab::Tools | Tab::Notifs | Tab::Home) && u.t >= 1.0
+            matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes | Tab::Football | Tab::Tools | Tab::Notifs | Tab::Home | Tab::Weather | Tab::Todo) && u.t >= 1.0
         });
     let music = h == state::island()
         && UI.with(|u| {
@@ -4048,10 +4336,12 @@ fn ask_anywhere() {
 /// Called after settings change anywhere.
 pub fn apply_settings() {
     let h = state::overlay();
+    // while the settings preview holds the island open, show the change there
+    let keep = pinned();
     UI.with(|u| {
         let mut u = u.borrow_mut();
-        u.t = 0.0;
-        u.target = 0.0;
+        u.t = if keep { 1.0 } else { 0.0 };
+        u.target = u.t;
         u.isl_hover = None;
         u.strip_hover = None;
     });
@@ -4122,6 +4412,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_TIMER => match wp.0 {
             T_LAYOUT => {
                 check_game();
+                crate::todo::check_due();
                 if !state::paused() {
                     if env() != UI.with(|u| u.borrow().env) {
                         render();
@@ -4342,6 +4633,8 @@ pub fn run() {
                     "tools" | "tools2" | "mixer" | "games" | "ai" => Tab::Tools,
                     "football" | "match" | "team" | "lineup" => Tab::Football,
                     "notifs" => Tab::Notifs,
+                    "weather" | "weather2" => Tab::Weather,
+                    "todo" => Tab::Todo,
                     "devices" => Tab::Devices,
                     _ => Tab::Home,
                 };
@@ -4353,6 +4646,7 @@ pub fn run() {
                     _ => 0,
                 };
                 u.fb_sub = (p == "lineup") as u8;
+                u.wx_sub = (p == "weather2") as u8;
             });
             match p.as_str() {
                 "mixer" => audio::WANT_MIX.store(true, Ordering::Relaxed),

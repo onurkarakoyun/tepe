@@ -21,6 +21,7 @@ mod settings_win;
 mod state;
 mod sysmon;
 mod taskbar;
+mod todo;
 mod tools;
 mod tray;
 mod usage;

@@ -33,6 +33,9 @@ enum Act {
     GoalTest,
     TabShow(u32),
     HomeSize(u32, u32),
+    /// move a Genel card / a tool one place up (true) or down
+    HomeMove(u32, bool),
+    ToolMove(u32, bool),
     Teams,
     Lyrics,
     GeminiKey,
@@ -82,8 +85,8 @@ const PAGES: [(&str, &str, &str); 10] = [
     ("\u{E943}", "Claude Code", "Claude'un ne yaptığını adada gör"),
     ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
     ("\u{E909}", "Futbol", "Takip ettiğin lig ve takımların canlı skorları"),
-    ("\u{E90F}", "Araçlar", "Kapattıkların adadan kalkar; kısayolları yine çalışır"),
-    ("\u{E8A9}", "Düzen", "Sekmeler ve Genel kartları; değişiklikler adada hemen görünür"),
+    ("\u{E90F}", "Araçlar", "Sırala ya da kapat; kısayolları yine çalışır"),
+    ("\u{E8A9}", "Düzen", "Sekmeler, Genel kartlarının sırası ve boyutu; adada hemen görünür"),
     ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
 ];
 
@@ -114,6 +117,8 @@ struct Row {
     enabled: bool,
     /// fixed height at 96 dpi (0: from the subtitle)
     h: i32,
+    /// ▲/▼ before the control: (up, down), each None at its end
+    mv: Option<(Option<Act>, Option<Act>)>,
 }
 
 /// width of a segmented control, at 96 dpi
@@ -126,7 +131,7 @@ fn seg_w(n: usize) -> i32 {
 }
 
 fn row(label: &str, sub: Option<&'static str>, ctrl: Ctrl) -> Row {
-    Row { icon: None, label: label.to_string(), sub, ctrl, enabled: true, h: 0 }
+    Row { icon: None, label: label.to_string(), sub, ctrl, enabled: true, h: 0, mv: None }
 }
 
 struct Painter<'a> {
@@ -187,7 +192,21 @@ impl Painter<'_> {
             Ctrl::Info(ref t, _) if t.is_empty() => 0,
             Ctrl::Info(ref t, _) => self.c.measure(t, &self.f_label) + self.s(16),
         };
-        let label_w = right - lx - ctrl_w;
+        let mv_w = if r.mv.is_some() { self.s(68) } else { 0 };
+        let label_w = right - lx - ctrl_w - mv_w;
+        if let Some((up, down)) = r.mv {
+            let bs = self.s(28);
+            let by = y + (h - bs) / 2;
+            for (k, (g, act)) in [("\u{E70E}", up), ("\u{E70D}", down)].into_iter().enumerate() {
+                let bx = right - ctrl_w - mv_w + k as i32 * (bs + self.s(4));
+                let on = act.is_some() && r.enabled;
+                self.c.fill_rrect(bx as f32, by as f32, bs as f32, bs as f32, self.sf(5.0), 0x373737, if on { 1.0 } else { 0.35 });
+                self.c.text(bx, by, bs, bs, g, &self.f_icon, WHITE, if on { 0.9 } else { 0.25 }, Align::Center);
+                if let (true, Some(act)) = (on, act) {
+                    self.hits.push((RECT { left: bx, top: by, right: bx + bs, bottom: by + bs }, act));
+                }
+            }
+        }
         match r.sub {
             Some(sub) => {
                 let top = y + (h - self.s(40)) / 2;
@@ -542,7 +561,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                     .iter()
                     .map(|b| {
                         let (t, c) = battery_text(b);
-                        Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true, h: 0 }
+                        Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true, h: 0, mv: None }
                     })
                     .collect()
             };
@@ -571,15 +590,27 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             );
         }
         7 => {
-            let chips = crate::tools::TOOL_NAMES.iter().enumerate().map(|(i, n)| (*n, set.tools_hidden & (1 << i) == 0, Act::Tool(i as u32))).collect();
-            let mut tools = row("Göster", None, Ctrl::Chips(chips));
-            tools.h = 150;
+            let names = crate::tools::TOOL_NAMES;
+            let ord = state::order(set.tool_order, names.len());
+            let last = ord.len() - 1;
+            let tools: Vec<Row> = ord
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let i32_ = i as u32;
+                    let mut r = row(names[i], None, Ctrl::Toggle(set.tools_hidden & (1 << i) == 0, Act::Tool(i32_)));
+                    r.h = 44;
+                    r.mv = Some(((k > 0).then_some(Act::ToolMove(i32_, true)), (k < last).then_some(Act::ToolMove(i32_, false))));
+                    r
+                })
+                .collect();
             let cols = row(
                 "Döşeme boyutu",
                 Some("Bir satırdaki araç sayısı"),
                 Ctrl::Seg(vec!["Büyük", "Normal", "Küçük"], (set.tool_cols.clamp(3, 5) - 3) as usize, vec![Act::ToolCols(3), Act::ToolCols(4), Act::ToolCols(5)]),
             );
-            p.card(&mut y, vec![cols, tools]);
+            p.card(&mut y, vec![cols]);
+            p.card(&mut y, tools);
         }
         8 => {
             let names = crate::overlay::tab_names();
@@ -587,13 +618,19 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             let mut tabs = row("Sekmeler", None, Ctrl::Chips(chips));
             tabs.h = 110;
             p.card(&mut y, vec![tabs]);
-            let rows = crate::overlay::HOME_WIDGETS
+            let names = crate::overlay::HOME_WIDGETS;
+            let ord = state::order(set.home_order, names.len());
+            let last = ord.len() - 1;
+            let rows = ord
                 .iter()
                 .enumerate()
-                .map(|(i, n)| {
+                .map(|(k, &i)| {
                     let cur = ((set.home_sizes >> (2 * i)) & 3).min(2) as usize;
                     let i = i as u32;
-                    row(n, None, Ctrl::Seg(vec!["Kapalı", "Yarım", "Tam"], cur, vec![Act::HomeSize(i, 0), Act::HomeSize(i, 1), Act::HomeSize(i, 2)]))
+                    let mut r = row(names[i as usize], None, Ctrl::Seg(vec!["Kapalı", "Yarım", "Tam"], cur, vec![Act::HomeSize(i, 0), Act::HomeSize(i, 1), Act::HomeSize(i, 2)]));
+                    r.h = 48;
+                    r.mv = Some(((k > 0).then_some(Act::HomeMove(i, true)), (k < last).then_some(Act::HomeMove(i, false))));
+                    r
                 })
                 .collect();
             p.card(&mut y, rows);
@@ -661,6 +698,8 @@ fn apply(h: HWND, a: Act) {
         }
         Act::TabShow(i) => s.tabs_hidden ^= 1 << i,
         Act::HomeSize(i, z) => s.home_sizes = (s.home_sizes & !(3 << (2 * i))) | (z << (2 * i)),
+        Act::HomeMove(i, up) => s.home_order = state::moved(s.home_order, crate::overlay::HOME_WIDGETS.len(), i as usize, up),
+        Act::ToolMove(i, up) => s.tool_order = state::moved(s.tool_order, crate::tools::TOOL_NAMES.len(), i as usize, up),
         Act::Teams => {
             let mut r = RECT::default();
             unsafe {

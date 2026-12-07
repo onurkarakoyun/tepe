@@ -777,12 +777,33 @@ fn occurrences(d0: i64, rrule: Option<&str>, from: i64, to: i64) -> Vec<i64> {
 const LAT: &str = "41.039";
 const LON: &str = "28.857";
 
-/// (°C, WMO weather code)
-pub static WEATHER: Mutex<Option<(f32, u32)>> = Mutex::new(None);
+#[derive(Clone, Default)]
+pub struct Weather {
+    pub temp: f32,
+    pub code: u32,
+    pub feels: f32,
+    pub humidity: f32,
+    /// km/h
+    pub wind: f32,
+    pub uv: f32,
+    pub is_day: bool,
+    /// local minutes after midnight
+    pub sunrise: i32,
+    pub sunset: i32,
+    /// the next 24 hours: (hour, °C, code, rain chance %)
+    pub hourly: Vec<(i32, f32, u32, u32)>,
+    /// seven days: (day since 1970, max, min, code, rain chance %)
+    pub daily: Vec<(i64, f32, f32, u32, u32)>,
+}
 
-pub fn weather_text() -> Option<String> {
-    let (t, code) = (*WEATHER.lock().unwrap())?;
-    let sky = match code {
+pub static WEATHER: Mutex<Option<Weather>> = Mutex::new(None);
+
+pub fn weather() -> Option<Weather> {
+    WEATHER.lock().unwrap().clone()
+}
+
+pub fn sky(code: u32) -> &'static str {
+    match code {
         0 => "Açık",
         1 | 2 => "Parçalı bulutlu",
         3 => "Kapalı",
@@ -794,25 +815,67 @@ pub fn weather_text() -> Option<String> {
         85 | 86 => "Kar sağanağı",
         95..=99 => "Fırtına",
         _ => "",
-    };
-    Some(format!("{:.0}° {sky}", t).trim().to_string())
+    }
+}
+
+pub fn weather_text() -> Option<String> {
+    let w = WEATHER.lock().unwrap().clone()?;
+    Some(format!("{:.0}° {}", w.temp, sky(w.code)).trim().to_string())
+}
+
+fn parse_weather(v: &serde_json::Value) -> Option<Weather> {
+    let c = &v["current"];
+    let f = |x: &serde_json::Value| x.as_f64().unwrap_or(0.0) as f32;
+    let hm = |s: &str| s.get(11..13).and_then(|h| h.parse::<i32>().ok()).unwrap_or(0) * 60 + s.get(14..16).and_then(|m| m.parse::<i32>().ok()).unwrap_or(0);
+    let now = c["time"].as_str()?.get(..13)?.to_string();
+    let h = &v["hourly"];
+    let times = h["time"].as_array()?;
+    let from = times.iter().position(|x| x.as_str().is_some_and(|s| s.get(..13).is_some_and(|p| p >= now.as_str()))).unwrap_or(0);
+    let hourly = (from..(from + 24).min(times.len()))
+        .map(|i| {
+            let hr = times[i].as_str().and_then(|s| s.get(11..13)).and_then(|s| s.parse().ok()).unwrap_or(0);
+            (hr, f(&h["temperature_2m"][i]), h["weather_code"][i].as_u64().unwrap_or(0) as u32, h["precipitation_probability"][i].as_u64().unwrap_or(0) as u32)
+        })
+        .collect();
+    let d = &v["daily"];
+    let daily = d["time"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let s = x.as_str().unwrap_or("");
+            let n = |a: usize, b: usize| s.get(a..b).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            (days_from_civil(n(0, 4), n(5, 7), n(8, 10)), f(&d["temperature_2m_max"][i]), f(&d["temperature_2m_min"][i]), d["weather_code"][i].as_u64().unwrap_or(0) as u32, d["precipitation_probability_max"][i].as_u64().unwrap_or(0) as u32)
+        })
+        .collect();
+    Some(Weather {
+        temp: f(&c["temperature_2m"]),
+        code: c["weather_code"].as_u64()? as u32,
+        feels: f(&c["apparent_temperature"]),
+        humidity: f(&c["relative_humidity_2m"]),
+        wind: f(&c["wind_speed_10m"]),
+        uv: f(&c["uv_index"]),
+        is_day: c["is_day"].as_u64() == Some(1),
+        sunrise: hm(d["sunrise"][0].as_str().unwrap_or("")),
+        sunset: hm(d["sunset"][0].as_str().unwrap_or("")),
+        hourly,
+        daily,
+    })
 }
 
 pub fn spawn_weather() {
     std::thread::spawn(|| loop {
         if !state::paused() {
-            let path = format!("/v1/forecast?latitude={LAT}&longitude={LON}&current=temperature_2m,weather_code&timezone=auto");
+            let path = format!(
+                "/v1/forecast?latitude={LAT}&longitude={LON}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,uv_index&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=auto&forecast_days=7"
+            );
             if let Ok((200, body)) = crate::http::request("GET", "api.open-meteo.com", &path, "", &[]) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-                    let t = v["current"]["temperature_2m"].as_f64();
-                    let c = v["current"]["weather_code"].as_u64();
-                    if let (Some(t), Some(c)) = (t, c) {
-                        *WEATHER.lock().unwrap() = Some((t as f32, c as u32));
-                        state::post(state::WM_APP_UPDATE);
-                    }
+                if let Some(w) = serde_json::from_str::<serde_json::Value>(&body).ok().as_ref().and_then(parse_weather) {
+                    *WEATHER.lock().unwrap() = Some(w);
+                    state::post(state::WM_APP_UPDATE);
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(30 * 60));
+        std::thread::sleep(Duration::from_secs(20 * 60));
     });
 }

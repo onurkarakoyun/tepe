@@ -292,24 +292,6 @@ impl Canvas {
         }
     }
 
-    /// Concave fillet that joins a shape to the top edge, like a notch's
-    /// shoulders. `x` is the shape's side; the ear sits outside it.
-    pub fn ear(&mut self, x: f32, r: f32, left: bool, c: u32, a: f32) {
-        let cx = if left { x - r } else { x + r };
-        let (x0, y0, x1, y1) = self.bounds(x.min(cx), 0.0, r, r, 0.0);
-        let cw = self.w;
-        let px = self.px();
-        for py in y0..y1.min(r.ceil() as i32) {
-            for qx in x0..x1 {
-                let (fx, fy) = (qx as f32 + 0.5, py as f32 + 0.5);
-                if (left && fx > x) || (!left && fx < x) {
-                    continue;
-                }
-                let d = ((fx - cx).powi(2) + (fy - r).powi(2)).sqrt() - r;
-                over(&mut px[(py * cw + qx) as usize], c, a * (d + 0.5).clamp(0.0, 1.0));
-            }
-        }
-    }
 
     /// Height that word-wrapped text needs at width `w`.
     pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {

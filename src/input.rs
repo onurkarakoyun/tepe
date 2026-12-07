@@ -20,6 +20,7 @@ pub enum Purpose {
     Gemini,
     ApiKey,
     Note,
+    Todo,
     Calendar,
     Calc,
     Teams,
@@ -69,6 +70,7 @@ fn submit() {
             }
         }
         Purpose::Note => crate::extras::add_note(&text),
+        Purpose::Todo => crate::todo::add(&text),
         Purpose::Calc => crate::tools::calc(state::overlay(), &text),
         Purpose::Teams => {
             crate::football::set_teams(&text);
@@ -150,6 +152,7 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
         Purpose::Gemini => (0x1C1C1F, "Nova'ya yaz…  (Enter gönderir, Esc kapatır)", WINDOW_STYLE(0)),
         Purpose::ApiKey => (0x2B2B2B, "API anahtarını yapıştır ve Enter'a bas", WINDOW_STYLE(ES_PASSWORD as u32)),
         Purpose::Note => (0x1C1C1F, "Not yaz…  (Enter kaydeder, Esc kapatır)", WINDOW_STYLE(0)),
+        Purpose::Todo => (0x1C1C1F, "Yapılacak yaz; sona tarih ekleyebilirsin: yarın 14:30 · cuma · 15.12  (Enter)", WINDOW_STYLE(0)),
         Purpose::Calc => (0x1C1C1F, "İşlemi yaz: 1250 x 1,18  ·  200 + %15  ·  sqrt 2  (Enter)", WINDOW_STYLE(0)),
         Purpose::Teams => (0x2B2B2B, "Takımları virgülle yaz: Galatasaray, Fenerbahçe, Real Madrid (Enter)", WINDOW_STYLE(0)),
         Purpose::Calendar => (0x2B2B2B, "Takvimin gizli iCal adresini yapıştır ve Enter'a bas", WINDOW_STYLE(ES_PASSWORD as u32)),

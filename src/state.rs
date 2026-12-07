@@ -212,6 +212,9 @@ pub struct Settings {
     pub home_sizes: u32,
     /// Araçlar tiles per row: 3, 4 or 5
     pub tool_cols: u32,
+    /// the order of Genel's cards and of the Araçlar tiles, one nibble each (see order())
+    pub home_order: u64,
+    pub tool_order: u64,
     /// notify every goal in those leagues, not only the favourite teams'
     pub all_goals: bool,
     /// Tepe's own taskbar in place of Windows' one
@@ -274,10 +277,46 @@ pub fn settings() -> Settings {
         tabs_hidden: reg_dword(KEY, w!("TabsHidden")).unwrap_or(0),
         home_sizes: reg_dword(KEY, w!("HomeWidgets")).unwrap_or(crate::overlay::HOME_DEFAULT),
         tool_cols: reg_dword(KEY, w!("ToolCols")).unwrap_or(4).clamp(3, 5),
+        home_order: reg_dword(KEY, w!("HomeOrderLo")).unwrap_or(0) as u64 | (reg_dword(KEY, w!("HomeOrderHi")).unwrap_or(0) as u64) << 32,
+        tool_order: reg_dword(KEY, w!("ToolOrderLo")).unwrap_or(0) as u64 | (reg_dword(KEY, w!("ToolOrderHi")).unwrap_or(0) as u64) << 32,
         all_goals: g(w!("AllGoals"), false),
         // Tepe's own taskbar is shelved: Windows' bar stays
         custom_bar: false,
     }
+}
+
+/// A packed order (one nibble per place) as a list of n items; anything
+/// missing or repeated falls back to the natural order, so 0 means default.
+pub fn order(packed: u64, n: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    for k in 0..16.min(n) {
+        let v = ((packed >> (4 * k)) & 15) as usize;
+        if v < n && !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    for i in 0..n {
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+pub fn pack(o: &[usize]) -> u64 {
+    o.iter().take(16).enumerate().fold(0, |acc, (k, &v)| acc | ((v as u64 & 15) << (4 * k)))
+}
+
+/// Moves item one place up or down in a packed order.
+pub fn moved(packed: u64, n: usize, item: usize, up: bool) -> u64 {
+    let mut o = order(packed, n);
+    if let Some(p) = o.iter().position(|&v| v == item) {
+        let q = if up { p.checked_sub(1) } else { (p + 1 < n).then_some(p + 1) };
+        if let Some(q) = q {
+            o.swap(p, q);
+        }
+    }
+    pack(&o)
 }
 
 pub fn save(s: &Settings) {
@@ -292,6 +331,10 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("TabsHidden"), s.tabs_hidden);
     set_reg_dword(KEY, w!("HomeWidgets"), s.home_sizes);
     set_reg_dword(KEY, w!("ToolCols"), s.tool_cols);
+    set_reg_dword(KEY, w!("HomeOrderLo"), s.home_order as u32);
+    set_reg_dword(KEY, w!("HomeOrderHi"), (s.home_order >> 32) as u32);
+    set_reg_dword(KEY, w!("ToolOrderLo"), s.tool_order as u32);
+    set_reg_dword(KEY, w!("ToolOrderHi"), (s.tool_order >> 32) as u32);
     set_reg_dword(KEY, w!("AllGoals"), s.all_goals as u32);
     for (n, v) in [
         (w!("Position"), s.bottom_right),
