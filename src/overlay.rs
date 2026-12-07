@@ -235,6 +235,8 @@ enum Hit {
     TodoAdd,
     TodoToggle(usize),
     TodoDel(usize),
+    /// a button of the date/time picker (see todo_pick)
+    TodoPick(u8),
 }
 
 struct Ui {
@@ -284,6 +286,8 @@ struct Ui {
     fb_sub: u8,
     wx_sub: u8,
     fb_filter: u8,
+    /// a typed to-do waiting for its date and time: (text, day, minutes)
+    todo_draft: Option<(String, Option<i64>, Option<i32>)>,
     /// Nova's chat length and error last seen, to tell a new answer from other news
     gem_seen: (usize, bool),
     cal_sel: Option<i64>,
@@ -334,6 +338,7 @@ impl Default for Ui {
             fb_sub: 0,
             wx_sub: 0,
             fb_filter: 0,
+            todo_draft: None,
             gem_seen: (0, false),
             cal_sel: None,
             drag_val: 0.0,
@@ -2454,6 +2459,77 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     }
                 }
             },
+            Tab::Todo if UI.with(|u| u.borrow().todo_draft.is_some()) => {
+                let (text, day, time) = UI.with(|u| u.borrow().todo_draft.clone()).unwrap_or_default();
+                let green = 0x9AD0A0;
+                let bh = si(26);
+                // the text, with Vazgeç / Ekle on the right
+                let addw = c.measure("Ekle", &f.title) + si(28);
+                let canw = c.measure("Vazgeç", &f.sub) + si(24);
+                let bx2 = mr - addw;
+                let bx1 = bx2 - si(6) - canw;
+                scroll_text(&mut c, ml, mt - si(4), bx1 - ml - si(10), bh, &text, &f.title, WHITE, ae, e.dpi);
+                c.fill_rrect(bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.09 * ae);
+                c.text(bx1, mt - si(4), canw, bh, "Vazgeç", &f.sub, WHITE, ae * 0.75, Align::Center);
+                hits.push((RECT { left: bx1, top: mt - si(4), right: bx1 + canw, bottom: mt - si(4) + bh }, Hit::TodoPick(10)));
+                c.fill_rrect(bx2 as f32, (mt - si(4)) as f32, addw as f32, bh as f32, bh as f32 / 2.0, green, 0.9 * ae);
+                c.text(bx2, mt - si(4), addw, bh, "Ekle", &f.title, 0x102010, ae, Align::Center);
+                hits.push((RECT { left: bx2, top: mt - si(4), right: mr, bottom: mt - si(4) + bh }, Hit::TodoPick(11)));
+
+                let (today, _) = extras::today();
+                let lw = si(44);
+                // one pill; returns its right edge
+                let pill = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, s: &str, sel: bool, k: u8| -> i32 {
+                    let w = c.measure(s, &f.sub) + si(20);
+                    if x + w > mr {
+                        return x;
+                    }
+                    c.fill_rrect(x as f32, y as f32, w as f32, bh as f32, bh as f32 / 2.0, if sel { green } else { WHITE }, if sel { 0.22 } else { 0.08 } * ae);
+                    c.text(x, y, w, bh, s, &f.sub, if sel { green } else { WHITE }, ae * if sel { 1.0 } else { 0.8 }, Align::Center);
+                    hits.push((RECT { left: x, top: y, right: x + w, bottom: y + bh }, Hit::TodoPick(k)));
+                    x + w + si(6)
+                };
+                // a ‹ value › stepper; returns its right edge
+                let stepper = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, val: &str, vw: i32, on: bool, dec: u8, inc: u8| -> i32 {
+                    let aw = si(24);
+                    c.fill_rrect(x as f32, y as f32, (aw * 2 + vw) as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.08 * ae);
+                    c.text(x, y, aw, bh, "\u{E76B}", &f.small_icon, WHITE, ae * 0.7, Align::Center);
+                    c.text(x + aw, y, vw, bh, val, &f.title, if on { green } else { WHITE }, ae * if on { 1.0 } else { 0.45 }, Align::Center);
+                    c.text(x + aw + vw, y, aw, bh, "\u{E76C}", &f.small_icon, WHITE, ae * 0.7, Align::Center);
+                    hits.push((RECT { left: x, top: y, right: x + aw, bottom: y + bh }, Hit::TodoPick(dec)));
+                    hits.push((RECT { left: x + aw + vw, top: y, right: x + aw * 2 + vw, bottom: y + bh }, Hit::TodoPick(inc)));
+                    x + aw * 2 + vw + si(6)
+                };
+
+                // date row
+                let y1 = mt + si(36);
+                c.text(ml, y1, lw, bh, "Tarih", &f.label, WHITE, ae * 0.5, Align::Left);
+                let mut x = ml + lw;
+                x = pill(&mut c, &mut hits, x, y1, "Yok", day.is_none(), 0);
+                x = pill(&mut c, &mut hits, x, y1, "Bugün", day == Some(today), 1);
+                x = pill(&mut c, &mut hits, x, y1, "Yarın", day == Some(today + 1), 2);
+                let dl = match day {
+                    Some(d) => {
+                        let (_, m, dd) = extras::civil_from_days(d);
+                        format!("{} {dd} {}", crate::i18n::day((extras::weekday(d) as usize + 1) % 7), crate::i18n::month((m as usize + 11) % 12))
+                    }
+                    None => "—".to_string(),
+                };
+                let _ = stepper(&mut c, &mut hits, x, y1, &dl, si(92), day.is_some(), 3, 4);
+
+                // time row
+                let y2 = y1 + bh + si(10);
+                c.text(ml, y2, lw, bh, "Saat", &f.label, WHITE, ae * 0.5, Align::Left);
+                let mut x = ml + lw;
+                x = pill(&mut c, &mut hits, x, y2, "Yok", time.is_none(), 5);
+                let (hh, mm) = time.map_or(("--".to_string(), "--".to_string()), |t| (format!("{:02}", t / 60), format!("{:02}", t % 60)));
+                x = stepper(&mut c, &mut hits, x, y2, &hh, si(28), time.is_some(), 6, 7);
+                c.text(x - si(6), y2, si(6), bh, ":", &f.title, WHITE, ae * 0.6, Align::Center);
+                x = stepper(&mut c, &mut hits, x, y2, &mm, si(28), time.is_some(), 8, 9);
+                for (k, (lbl, m)) in [("09:00", 540), ("12:00", 720), ("18:00", 1080)].iter().enumerate() {
+                    x = pill(&mut c, &mut hits, x, y2, lbl, time == Some(*m), 12 + k as u8);
+                }
+            }
             Tab::Todo => {
                 let ts = crate::todo::all();
                 let ord = crate::todo::sorted(&ts);
@@ -2462,7 +2538,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let area = ay - si(8) - mt;
                 if ts.is_empty() {
                     c.text(ml, mt + si(10), mw, si(22), "Yapılacak yok", &f.title, WHITE, ae * 0.85, Align::Left);
-                    c.text(ml, mt + si(32), mw, si(18), "Sona bir tarih yazarsan o gün hatırlatırım: yarın 14:30 · cuma · 15.12", &f.sub, WHITE, ae * 0.45, Align::Left);
+                    c.text(ml, mt + si(32), mw, si(18), "Yazınca tarih ve saat seçersin; zamanı gelince hatırlatırım", &f.sub, WHITE, ae * 0.45, Align::Left);
                 } else {
                     let rh = si(30);
                     let per = (area / rh).max(1) as usize;
@@ -2506,7 +2582,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 }
                 c.fill_rrect(ml as f32, ay as f32, mw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
                 c.text(ml + si(14), ay, si(20), ah, "\u{E710}", &f.icon, 0x9AD0A0, ae, Align::Left);
-                c.text(ml + si(40), ay, mw - si(60), ah, "Yapılacak ekle…  (sona tarih: yarın 14:30 · cuma · 15.12)", &f.sub, WHITE, ae * 0.5, Align::Left);
+                c.text(ml + si(40), ay, mw - si(60), ah, "Yapılacak ekle…", &f.sub, WHITE, ae * 0.5, Align::Left);
                 let r = RECT { left: ml, top: ay, right: mr, bottom: ay + ah };
                 hits.push((r, Hit::TodoAdd));
                 UI.with(|u| u.borrow_mut().ask_rect = r);
@@ -3661,6 +3737,72 @@ fn open_ask() {
     open_input(Purpose::Gemini);
 }
 
+/// A to-do was typed: the Yapılacaklar tab asks for its date and time.
+/// A date written at the end ("yarın 14:30") is picked already.
+pub fn todo_draft(line: &str) {
+    let (text, due, time) = crate::todo::parse(line.trim());
+    if text.is_empty() {
+        return;
+    }
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.todo_draft = Some((text, due, time));
+        u.tab = Tab::Todo;
+        u.pin_until = Some(Instant::now() + Duration::from_secs(90));
+    });
+    render();
+}
+
+/// The picker's buttons: 0 no date, 1 today, 2 tomorrow, 3/4 a day back/on,
+/// 5 no time, 6/7 an hour back/on, 8/9 15 minutes back/on, 10 cancel,
+/// 11 add, 12.. a ready time (09:00, 12:00, 18:00).
+fn todo_pick(k: u8) {
+    let (today, now) = extras::today();
+    let done = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        // keep the island up while picking
+        u.pin_until = Some(Instant::now() + Duration::from_secs(90));
+        let Some((text, day, time)) = u.todo_draft.as_mut() else { return None };
+        let set_time = |t: i32, day: &mut Option<i64>, time: &mut Option<i32>| {
+            let t = t.rem_euclid(1440);
+            *time = Some(t);
+            if day.is_none() {
+                *day = Some(if t > now { today } else { today + 1 });
+            }
+        };
+        let start = time.unwrap_or(((now / 60 + 1) * 60).min(23 * 60));
+        match k {
+            0 => {
+                *day = None;
+                *time = None;
+            }
+            1 => *day = Some(today),
+            2 => *day = Some(today + 1),
+            3 => *day = Some(day.map_or(today, |d| (d - 1).max(today))),
+            4 => *day = Some(day.map_or(today, |d| d + 1)),
+            5 => *time = None,
+            6 => set_time(if time.is_some() { start - 60 } else { start }, day, time),
+            7 => set_time(if time.is_some() { start + 60 } else { start }, day, time),
+            8 => set_time(if time.is_some() { start - 15 } else { start }, day, time),
+            9 => set_time(if time.is_some() { start + 15 } else { start }, day, time),
+            10 => return Some(None),
+            11 => return Some(Some((text.clone(), *day, *time))),
+            _ => set_time([540, 720, 1080][((k - 12) as usize).min(2)], day, time),
+        }
+        None
+    });
+    if let Some(item) = done {
+        if let Some((text, day, time)) = item {
+            crate::todo::add_item(&text, day, time);
+        }
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.todo_draft = None;
+            u.pin_until = Some(Instant::now() + Duration::from_secs(3));
+        });
+    }
+}
+
 fn open_input(purpose: Purpose) {
     let Some(e) = UI.with(|u| u.borrow().env) else { return };
     let (r, o) = UI.with(|u| {
@@ -4194,6 +4336,10 @@ fn on_click(h: HWND, lp: LPARAM) {
         }
         Some(Hit::NoteAdd) => open_input(Purpose::Note),
         Some(Hit::TodoAdd) => open_input(Purpose::Todo),
+        Some(Hit::TodoPick(k)) => {
+            todo_pick(k);
+            render();
+        }
         Some(Hit::TodoToggle(i)) => {
             crate::todo::toggle(i);
             render();

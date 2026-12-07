@@ -102,6 +102,18 @@ pub fn parse(line: &str) -> (String, Option<i64>, Option<i32>) {
     (words.join(" "), due, time)
 }
 
+/// Adds one with the date and time picked in the island.
+pub fn add_item(text: &str, due: Option<i64>, time: Option<i32>) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let mut ts = all();
+    ts.push(Todo { text: text.to_string(), due, time, done: false, told: false });
+    save(&ts);
+}
+
+#[allow(dead_code)]
 pub fn add(line: &str) {
     let (text, due, time) = parse(line.trim());
     if text.is_empty() {

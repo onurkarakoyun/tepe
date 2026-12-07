@@ -95,7 +95,7 @@ Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 | Sistem | CPU, GPU, VRAM, RAM, disk, ağ |
 | Cihazlar | Kablosuz kulaklık, klavye, fare pilleri (Razer, SteelSeries, HyperX, Bluetooth) |
 | Hava | Hissedilen, nem, rüzgâr, UV, gün doğumu/batımı; 24 saatlik ve 7 günlük tahmin |
-| Yapılacak | Tarihli ya da tarihsiz liste; sona `yarın 14:30`, `cuma`, `15.12` yazılır, zamanı gelince bildirim gelir |
+| Yapılacak | Tarihli ya da tarihsiz liste; yazıp Enter'a basınca tarih (Bugün, Yarın, ‹ gün ›) ve saat (‹ saat › : ‹ dakika ›, 09:00 · 12:00 · 18:00) tıklayarak seçilir, zamanı gelince bildirim gelir |
 
 **Diğerleri.** Görev çubuğunda çalan şarkı ve pil şeridi; tam ekran oyun ya da video açıkken gizlenip durma; gol olunca ada küçükken bile açılan gol efekti; vurgu rengi, ada boyutu, hangi ekranda gösterileceği.
 
