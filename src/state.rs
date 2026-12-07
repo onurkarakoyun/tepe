@@ -196,7 +196,11 @@ pub struct Settings {
     pub size: u32,
     /// little idle animations of the eyes
     pub gestures: bool,
+    /// memory for pictures in the clipboard history: index into CLIP_MB
+    pub clip_mem: u32,
 }
+
+pub const CLIP_MB: [u32; 4] = [100, 250, 500, 1000];
 
 pub const ACCENTS: [u32; 4] = [0xF7B08C, 0x8AB4F8, 0x81C995, 0xF48FB1];
 
@@ -208,6 +212,9 @@ impl Settings {
             1 => accent(),
             n => ACCENTS[(n as usize - 2).min(ACCENTS.len() - 1)],
         }
+    }
+    pub fn clip_mb(&self) -> u32 {
+        CLIP_MB[(self.clip_mem as usize).min(CLIP_MB.len() - 1)]
     }
     pub fn scale(&self) -> u32 {
         [88, 100, 115][self.size.min(2) as usize]
@@ -242,6 +249,7 @@ pub fn settings() -> Settings {
         accent: reg_dword(KEY, w!("Accent")).unwrap_or(0).min(1 + ACCENTS.len() as u32),
         size: reg_dword(KEY, w!("Size")).unwrap_or(1).min(2),
         gestures: g(w!("Gestures"), true),
+        clip_mem: reg_dword(KEY, w!("ClipMem")).unwrap_or(0).min(3),
     }
 }
 
@@ -250,6 +258,7 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("Accent"), s.accent);
     set_reg_dword(KEY, w!("Size"), s.size);
     set_reg_dword(KEY, w!("Gestures"), s.gestures as u32);
+    set_reg_dword(KEY, w!("ClipMem"), s.clip_mem);
     for (n, v) in [
         (w!("Position"), s.bottom_right),
         (w!("Cover"), s.cover),

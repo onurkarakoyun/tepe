@@ -20,7 +20,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT, VK_SPACE,
+    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_SPACE,
 };
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -33,7 +34,7 @@ use crate::input::{self, Purpose};
 use crate::media::{self, Cmd};
 use crate::state::{self, Cover, Media, Settings};
 use crate::voice::{self, VState};
-use crate::{audio, extras, lyrics, settings_win, sysmon, tray};
+use crate::{audio, extras, tools, lyrics, settings_win, sysmon, tray};
 
 pub const ICON_MOUSE: &str = "\u{E962}";
 pub const ICON_HEADSET: &str = "\u{E7F6}";
@@ -70,6 +71,29 @@ const T_TIMER: usize = 8;
 const T_FLASH: usize = 9;
 const HOTKEY_ASK: i32 = 1;
 const HOTKEY_TALK: i32 = 2;
+/// Ctrl+Alt + key: the tools
+const HOTKEY_TOOLS: [(i32, char, ToolAct); 6] = [
+    (10, 'C', ToolAct::Awake),
+    (11, 'S', ToolAct::Shot),
+    (12, 'P', ToolAct::Color),
+    (13, 'K', ToolAct::Calc),
+    (14, 'R', ToolAct::Memo),
+    (15, 'N', ToolAct::Pin),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum ToolAct {
+    Awake,
+    Shot,
+    Color,
+    Calc,
+    Stopwatch,
+    StopwatchReset,
+    Memo,
+    MemoOpen,
+    Pin,
+    ClearClips,
+}
 
 const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
@@ -141,6 +165,7 @@ enum Tab {
     Calendar,
     Clipboard,
     Notes,
+    Tools,
     System,
     Devices,
 }
@@ -165,6 +190,11 @@ enum Hit {
     /// volume bar: true for the song's app, false for the PC
     Vol(bool),
     Mute,
+    CalPrev,
+    CalNext,
+    CalDay(i64),
+    ClipDel(usize),
+    Tool(ToolAct),
 }
 
 struct Ui {
@@ -186,6 +216,8 @@ struct Ui {
     wink_until: Option<Instant>,
     pin_until: Option<Instant>,
     ask_after_open: bool,
+    /// Ctrl+Alt+K: the calculator box once the island is open
+    calc_after_open: bool,
     /// the "ask" pill, in island window pixels
     ask_rect: RECT,
     isl_origin: POINT,
@@ -201,6 +233,14 @@ struct Ui {
     list_len: usize,
     /// "copied" flash on the clipboard tab
     copied_at: Option<(usize, Instant)>,
+    /// calendar: months away from this one, and the day picked
+    cal_off: i32,
+    /// Ctrl+Alt+N: keep the island open
+    pin_open: bool,
+    cal_sel: Option<i64>,
+    /// a slider being dragged (its rect and kind) and where it is now, 0..1
+    drag: Option<(RECT, Hit)>,
+    drag_val: f32,
     last_active: Instant,
     strip_vis: bool,
     isl_vis: bool,
@@ -225,6 +265,7 @@ impl Default for Ui {
             wink_until: None,
             pin_until: None,
             ask_after_open: false,
+            calc_after_open: false,
             ask_rect: RECT::default(),
             isl_origin: POINT::default(),
             notch: RECT::default(),
@@ -236,6 +277,11 @@ impl Default for Ui {
             list_scroll: 0,
             list_len: 0,
             copied_at: None,
+            drag: None,
+            cal_off: 0,
+            pin_open: false,
+            cal_sel: None,
+            drag_val: 0.0,
             last_active: Instant::now(),
             strip_vis: false,
             isl_vis: false,
@@ -325,7 +371,7 @@ fn pinned() -> bool {
     input::is_open()
         || voice_busy()
         || gemini::CHAT.lock().unwrap().status == Status::Waiting
-        || UI.with(|u| u.borrow().pin_until.is_some_and(|p| Instant::now() < p))
+        || UI.with(|u| u.borrow().pin_open || u.borrow().pin_until.is_some_and(|p| Instant::now() < p))
 }
 
 // ---- fonts ------------------------------------------------------------------
@@ -343,11 +389,13 @@ struct Fonts {
     body: Font,
     icon: Font,
     icon_big: Font,
+    small_icon: Font,
     sym: Font,
 }
 
 thread_local! {
-    static FONTS: RefCell<Option<(u32, std::rc::Rc<Fonts>)>> = const { RefCell::new(None) };
+    /// the strip and the (resizable) island may need two sizes
+    static FONTS: RefCell<Vec<(u32, std::rc::Rc<Fonts>)>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Fonts {
@@ -355,14 +403,15 @@ impl Fonts {
     fn get(dpi: u32) -> std::rc::Rc<Fonts> {
         FONTS.with(|f| {
             let mut f = f.borrow_mut();
-            match &*f {
-                Some((d, fs)) if *d == dpi => fs.clone(),
-                _ => {
-                    let fs = std::rc::Rc::new(Fonts::new(dpi));
-                    *f = Some((dpi, fs.clone()));
-                    fs
-                }
+            if let Some((_, fs)) = f.iter().find(|(d, _)| *d == dpi) {
+                return fs.clone();
             }
+            let fs = std::rc::Rc::new(Fonts::new(dpi));
+            if f.len() >= 2 {
+                f.remove(0);
+            }
+            f.push((dpi, fs.clone()));
+            fs
         })
     }
 
@@ -385,6 +434,7 @@ impl Fonts {
             body: Font::new(s(13), 400, text),
             icon: Font::new(s(13), 400, ic),
             icon_big: Font::new(s(16), 400, ic),
+            small_icon: Font::new(s(11), 400, ic),
             sym: Font::new(s(14), 400, w!("Segoe UI Symbol")),
         }
     }
@@ -873,6 +923,7 @@ struct Compact {
 }
 
 const MONTHS: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
+const MONTHS_FULL: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const DAYS: [&str; 7] = ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"];
 
 fn greeting(hour: u16) -> &'static str {
@@ -884,7 +935,7 @@ fn greeting(hour: u16) -> &'static str {
     }
 }
 
-const TABS: [(Tab, &str, &str, bool); 10] = [
+const TABS: [(Tab, &str, &str, bool); 11] = [
     (Tab::Home, ICON_HOME, "Genel", false),
     (Tab::Music, ICON_MUSIC, "Müzik", false),
     (Tab::Claude, SYM_CLAUDE, "Claude", true),
@@ -893,6 +944,7 @@ const TABS: [(Tab, &str, &str, bool); 10] = [
     (Tab::Calendar, "\u{E787}", "Takvim", false),
     (Tab::Clipboard, "\u{E77F}", "Pano", false),
     (Tab::Notes, "\u{E70B}", "Notlar", false),
+    (Tab::Tools, "\u{E90F}", "Araçlar", false),
     (Tab::System, ICON_SYS, "Sistem", false),
     (Tab::Devices, ICON_DEVICES, "Cihazlar", false),
 ];
@@ -1056,6 +1108,21 @@ fn render_island(h: HWND, e: &Env) -> bool {
         c.text(ex + pad, hy, si(320), hh, &date, &f.label, WHITE, ae * 0.55, Align::Left);
         let clock = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
         c.text(ex + ew - pad - si(80), hy, si(80), hh, &clock, &f.label, WHITE, ae * 0.75, Align::Right);
+        // the PC's volume, always at hand next to the clock
+        {
+            let lv = *audio::LEVELS.lock().unwrap();
+            let vw = si(110);
+            let vx = ex + ew - pad - si(80) - si(14) - vw;
+            let (vy, vh) = (hy - si(5), hh + si(10));
+            let ic = si(18);
+            let icon = if lv.muted { ICON_MUTE } else { ICON_VOL };
+            c.text(vx, vy, ic, vh, icon, &f.small_icon, WHITE, ae * 0.7, Align::Center);
+            hits.push((RECT { left: vx, top: vy, right: vx + ic, bottom: vy + vh }, Hit::Mute));
+            let v = dragged(Hit::Vol(false)).unwrap_or(if lv.muted { 0.0 } else { lv.master });
+            let (x1, w1) = (vx + ic + si(6), vw - ic - si(6));
+            slider(&mut c, x1, vy, w1, vh, v, WHITE, ae * 0.9, sf(0.85));
+            hits.push((RECT { left: x1 - si(4), top: vy, right: x1 + w1 + si(4), bottom: vy + vh }, Hit::Vol(false)));
+        }
 
         // left column: Nova and one big number
         let lw = si(140);
@@ -1193,42 +1260,30 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         hits.push((RECT { left: bx, top: ctl_y, right: bx + bw, bottom: ctl_y + bh2 }, Hit::Media(cmd)));
                         bx += bw + si(2);
                     }
-                    // volume: the song's app and the whole PC
+                    // the song's own volume (drag the knob); the PC's is in the header
                     let lv = *audio::LEVELS.lock().unwrap();
-                    let vx0 = bx + si(12);
-                    let vw = ((mr - vx0) - si(12)) / 2;
-                    let bars = [(true, ICON_MUSIC, lv.app), (false, if lv.muted { ICON_MUTE } else { ICON_VOL }, Some(if lv.muted { 0.0 } else { lv.master }))];
-                    for (k, (app, icon, val)) in bars.into_iter().enumerate() {
-                        let x = vx0 + k as i32 * (vw + si(12));
-                        let ic = si(20);
-                        c.text(x, ctl_y, ic, bh2, icon, &f.icon, WHITE, ae * 0.7, Align::Center);
-                        if !app {
-                            hits.push((RECT { left: x, top: ctl_y, right: x + ic, bottom: ctl_y + bh2 }, Hit::Mute));
+                    let x = bx + si(12);
+                    let ic = si(20);
+                    c.text(x, ctl_y, ic, bh2, ICON_MUSIC, &f.icon, WHITE, ae * 0.7, Align::Center);
+                    let (x1, w1) = (x + ic + si(8), mr - x - ic - si(8));
+                    match dragged(Hit::Vol(true)).or(lv.app) {
+                        Some(v) => {
+                            slider(&mut c, x1, ctl_y, w1, bh2, v, WHITE, ae, sf(1.0));
+                            hits.push((RECT { left: x1 - si(4), top: ctl_y, right: x1 + w1 + si(4), bottom: ctl_y + bh2 }, Hit::Vol(true)));
                         }
-                        let (x1, w1) = (x + ic + si(6), vw - ic - si(6));
-                        let yb = (ctl_y + bh2 / 2) as f32 - sf(2.0);
-                        c.fill_rrect(x1 as f32, yb, w1 as f32, sf(4.0), sf(2.0), WHITE, 0.16 * ae);
-                        match val {
-                            Some(v) => {
-                                let fw = w1 as f32 * v.clamp(0.0, 1.0);
-                                c.fill_rrect(x1 as f32, yb, fw, sf(4.0), sf(2.0), WHITE, 0.85 * ae);
-                                c.fill_rrect(x1 as f32 + fw - sf(5.0), yb - sf(3.0), sf(10.0), sf(10.0), sf(5.0), WHITE, ae);
-                                hits.push((RECT { left: x1 - si(4), top: ctl_y, right: x1 + w1 + si(4), bottom: ctl_y + bh2 }, Hit::Vol(app)));
-                            }
-                            None => c.text(x1, ctl_y, w1, bh2, "—", &f.small, WHITE, ae * 0.35, Align::Center),
-                        }
+                        None => c.text(x1, ctl_y, w1, bh2, "Bu uygulamanın sesi ayarlanamıyor", &f.small, WHITE, ae * 0.35, Align::Left),
                     }
                     // timeline: click anywhere on it to jump there
                     let tl_y = ctl_y + bh2 + si(4);
                     if md.end > 0 {
-                        let frac = position(md) as f32 / md.end as f32;
+                        let drag = dragged(Hit::Seek);
+                        let frac = drag.unwrap_or(position(md) as f32 / md.end as f32);
                         let tw0 = si(40);
                         let tx0 = rx + tw0;
                         let pw2 = mr - tw0 - tx0;
-                        let py = (tl_y + si(6)) as f32;
-                        c.fill_rrect(tx0 as f32, py, pw2 as f32, sf(4.0), sf(2.0), WHITE, 0.16 * ae);
-                        c.fill_rrect(tx0 as f32, py, pw2 as f32 * frac.clamp(0.0, 1.0), sf(4.0), sf(2.0), lerp_color(accent, WHITE, 0.2), ae);
-                        c.text(rx, tl_y, tw0 - si(6), si(16), &fmt_time(position(md)), &f.small, WHITE, ae * 0.5, Align::Left);
+                        slider(&mut c, tx0, tl_y - si(2), pw2, si(20), frac, lerp_color(accent, WHITE, 0.2), ae, sf(1.0));
+                        let shown = drag.map_or(position(md), |v| (md.end as f64 * v as f64) as i64);
+                        c.text(rx, tl_y, tw0 - si(6), si(16), &fmt_time(shown), &f.small, WHITE, ae * 0.5, Align::Left);
                         c.text(mr - tw0 + si(6), tl_y, tw0 - si(6), si(16), &fmt_time(md.end), &f.small, WHITE, ae * 0.5, Align::Right);
                         hits.push((RECT { left: tx0, top: tl_y - si(4), right: tx0 + pw2, bottom: tl_y + si(16) }, Hit::Seek));
                     }
@@ -1509,40 +1564,96 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     c.text(ml, byy, bw, bh3, "Ayarları aç", &f.title, WHITE, ae, Align::Center);
                     hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
                 } else {
-                    let evs = extras::EVENTS.lock().unwrap().clone();
+                    let loading = extras::EVENTS.lock().unwrap().is_none();
+                    let evs = extras::EVENTS.lock().unwrap().clone().unwrap_or_default();
                     let err = extras::CAL_ERROR.lock().unwrap().clone();
-                    match (evs, err) {
-                        (_, Some(er)) => c.text(ml, mt, mw, mh, &er, &f.sub, 0xFF8A80, ae, Align::Center),
-                        (None, _) => c.text(ml, mt, mw, mh, "Takvim alınıyor…", &f.sub, WHITE, ae * 0.5, Align::Center),
-                        (Some(ev), _) if ev.is_empty() => {
-                            c.text(ml, mt, mw, mh, "Önümüzdeki 7 günde etkinlik yok", &f.sub, WHITE, ae * 0.5, Align::Center)
+                    let (today, _) = extras::today();
+                    let (off, sel) = UI.with(|u| {
+                        let u = u.borrow();
+                        (u.cal_off, u.cal_sel)
+                    });
+                    // the month shown: this one moved by `off`
+                    let (ty, tmo, _) = extras::civil_from_days(today);
+                    let tot = ty * 12 + (tmo - 1) + off as i64;
+                    let (yy, mm) = (tot.div_euclid(12), tot.rem_euclid(12) + 1);
+                    let first = extras::days_from_civil(yy, mm, 1);
+                    let next_first = extras::days_from_civil((tot + 1).div_euclid(12), (tot + 1).rem_euclid(12) + 1, 1);
+                    let ndays = next_first - first;
+                    let lead = extras::weekday(first);
+                    let sel = sel.filter(|d| (first..next_first).contains(d)).unwrap_or(if off == 0 { today } else { first });
+                    // ---- month grid
+                    let gw = si(238);
+                    let hh2 = si(20);
+                    let gy0 = mt - si(4);
+                    let title = format!("{} {}", MONTHS_FULL[(mm - 1) as usize], yy);
+                    c.text(ml + si(26), gy0, gw - si(52), hh2, &title, &f.title, WHITE, ae, Align::Center);
+                    for (x, glyph, hit) in [(ml, "\u{E76B}", Hit::CalPrev), (ml + gw - si(24), "\u{E76C}", Hit::CalNext)] {
+                        c.fill_rrect(x as f32, gy0 as f32, si(24) as f32, hh2 as f32, sf(10.0), WHITE, 0.08 * ae);
+                        c.text(x, gy0, si(24), hh2, glyph, &f.small_icon, WHITE, ae * 0.8, Align::Center);
+                        hits.push((RECT { left: x, top: gy0, right: x + si(24), bottom: gy0 + hh2 }, hit));
+                    }
+                    let cw = gw / 7;
+                    let wy = gy0 + hh2 + si(2);
+                    for (i, d) in ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"].iter().enumerate() {
+                        c.text(ml + i as i32 * cw, wy, cw, si(14), d, &f.small, WHITE, ae * 0.4, Align::Center);
+                    }
+                    let gy = wy + si(15);
+                    let rows = ((lead + ndays + 6) / 7) as i32;
+                    let chh = ((mb + si(4) - gy) / rows).min(si(22));
+                    for k in 0..ndays {
+                        let cell = lead + k;
+                        let (cx, cy) = (ml + (cell % 7) as i32 * cw, gy + (cell / 7) as i32 * chh);
+                        let day = first + k;
+                        let dia = (cw.min(chh) - si(1)) as f32;
+                        let (ox, oy) = (cx as f32 + (cw as f32 - dia) / 2.0, cy as f32 + (chh as f32 - dia) / 2.0);
+                        let is_today = day == today;
+                        if is_today {
+                            c.fill_rrect(ox, oy, dia, dia, dia / 2.0, 0xF7B08C, ae);
+                        } else if day == sel {
+                            c.fill_rrect(ox, oy, dia, dia, dia / 2.0, WHITE, 0.2 * ae);
                         }
-                        (Some(ev), _) => {
-                            let (today, _) = extras::today();
-                            let rh = si(34);
-                            let per = (mh / rh).max(1) as usize;
-                            let start = UI.with(|u| u.borrow().list_scroll).min(ev.len().saturating_sub(per));
-                            UI.with(|u| u.borrow_mut().list_len = ev.len().saturating_sub(per));
-                            for (i, evt) in ev.iter().skip(start).take(per).enumerate() {
-                                let y = mt + i as i32 * rh;
-                                card(&mut c, ml, y, mw, rh - si(4), sf(9.0), ae);
-                                let cc = extras::CAL_COLORS[evt.cal % extras::CAL_COLORS.len()];
-                                c.fill_rrect((ml + si(4)) as f32, (y + si(8)) as f32, sf(3.0), (rh - si(20)) as f32, sf(1.5), cc, ae);
-                                let dl = match evt.day - today {
-                                    0 => "Bugün".to_string(),
-                                    1 => "Yarın".to_string(),
-                                    _ => {
-                                        let (_, m, d) = extras::civil_from_days(evt.day);
-                                        let wd = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"][extras::weekday(evt.day) as usize];
-                                        format!("{wd} {d} {}", MONTHS[(m as usize + 11) % 12])
-                                    }
-                                };
-                                let tl = evt.min.map_or("Tüm gün".to_string(), |m| format!("{:02}:{:02}", m / 60, m % 60));
-                                let col = if evt.day == today { 0xF7B08C } else { WHITE };
-                                c.text(ml + si(10), y, si(80), rh - si(4), &dl, &f.label, col, ae * 0.9, Align::Left);
-                                c.text(ml + si(90), y, si(60), rh - si(4), &tl, &f.label, WHITE, ae * 0.6, Align::Left);
-                                scroll_text(&mut c, ml + si(150), y, mw - si(160), rh - si(4), &evt.title, &f.body, WHITE, ae, e.dpi);
-                            }
+                        let weekend = cell % 7 >= 5;
+                        let (tc, ta) = if is_today { (BLACK, 1.0) } else if weekend { (WHITE, 0.55) } else { (WHITE, 0.9) };
+                        c.text(cx, cy - si(1), cw, chh, &(k + 1).to_string(), &f.small, tc, ae * ta, Align::Center);
+                        if let Some(evt) = evs.iter().find(|e| e.day == day) {
+                            let col = if is_today { BLACK } else { extras::CAL_COLORS[evt.cal % extras::CAL_COLORS.len()] };
+                            c.fill_rrect((cx + cw / 2) as f32 - sf(1.5), oy + dia - sf(4.5), sf(3.0), sf(3.0), sf(1.5), col, ae);
+                        }
+                        hits.push((RECT { left: cx, top: cy, right: cx + cw, bottom: cy + chh }, Hit::CalDay(day)));
+                    }
+                    // ---- the chosen day's events
+                    let rx = ml + gw + si(16);
+                    let rw = mr - rx;
+                    c.fill_rrect((rx - si(8)) as f32, mt as f32, 1.0, (mh - si(4)) as f32, 0.0, WHITE, 0.08 * ae);
+                    let (_, sm, sd) = extras::civil_from_days(sel);
+                    let wd = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"][extras::weekday(sel) as usize];
+                    let head = match sel - today {
+                        0 => format!("Bugün · {sd} {}", MONTHS_FULL[(sm - 1) as usize]),
+                        1 => format!("Yarın · {sd} {}", MONTHS_FULL[(sm - 1) as usize]),
+                        _ => format!("{sd} {} {wd}", MONTHS_FULL[(sm - 1) as usize]),
+                    };
+                    c.text(rx, gy0, rw, hh2, &head, &f.title, WHITE, ae, Align::Left);
+                    let ly0 = gy0 + hh2 + si(6);
+                    let day_ev: Vec<&extras::Event> = evs.iter().filter(|e| e.day == sel).collect();
+                    if let Some(er) = err {
+                        c.text(rx, ly0, rw, si(36), &er, &f.sub, 0xFF8A80, ae, Align::Left);
+                    } else if loading {
+                        c.text(rx, ly0, rw, si(18), "Takvim alınıyor…", &f.sub, WHITE, ae * 0.5, Align::Left);
+                    } else if day_ev.is_empty() {
+                        c.text(rx, ly0, rw, si(18), "Etkinlik yok", &f.sub, WHITE, ae * 0.45, Align::Left);
+                    } else {
+                        let rh = si(28);
+                        let per = ((mb + si(4) - ly0) / rh).max(1) as usize;
+                        let start = UI.with(|u| u.borrow().list_scroll).min(day_ev.len().saturating_sub(per));
+                        UI.with(|u| u.borrow_mut().list_len = day_ev.len().saturating_sub(per));
+                        for (i, evt) in day_ev.iter().skip(start).take(per).enumerate() {
+                            let y = ly0 + i as i32 * rh;
+                            card(&mut c, rx, y, rw, rh - si(4), sf(8.0), ae);
+                            let cc = extras::CAL_COLORS[evt.cal % extras::CAL_COLORS.len()];
+                            c.fill_rrect((rx + si(5)) as f32, (y + si(6)) as f32, sf(3.0), (rh - si(16)) as f32, sf(1.5), cc, ae);
+                            let tl = evt.min.map_or("Tüm gün".to_string(), |m| format!("{:02}:{:02}", m / 60, m % 60));
+                            c.text(rx + si(14), y, si(52), rh - si(4), &tl, &f.label, WHITE, ae * 0.6, Align::Left);
+                            scroll_text(&mut c, rx + si(66), y, rw - si(74), rh - si(4), &evt.title, &f.body, WHITE, ae, e.dpi);
                         }
                     }
                 }
@@ -1575,10 +1686,84 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             }
                         }
                         let (lbl, a2) = if flash == Some(i) { ("Kopyalandı", 1.0) } else { ("Kopyala", 0.45) };
-                        c.text(mr - si(96), y, si(86), rh - si(4), lbl, &f.label, WHITE, ae * a2, Align::Right);
-                        hits.push((RECT { left: ml, top: y, right: mr, bottom: y + rh - si(4) }, Hit::Copy(i)));
+                        c.text(mr - si(124), y, si(86), rh - si(4), lbl, &f.label, WHITE, ae * a2, Align::Right);
+                        // × forgets it
+                        let dx = mr - si(32);
+                        c.fill_rrect((dx + si(4)) as f32, (y + si(5)) as f32, si(20) as f32, si(20) as f32, sf(10.0), WHITE, 0.08 * ae);
+                        c.text(dx + si(4), y + si(5), si(20), si(20), ICON_CLEAR, &f.small_icon, WHITE, ae * 0.7, Align::Center);
+                        hits.push((RECT { left: dx, top: y, right: mr, bottom: y + rh - si(4) }, Hit::ClipDel(i)));
+                        hits.push((RECT { left: ml, top: y, right: dx, bottom: y + rh - si(4) }, Hit::Copy(i)));
                     }
                 }
+            }
+            Tab::Tools => {
+                let tl = tools::TOOLS.lock().unwrap();
+                let (awake, color, calc, sw, sw_run, rec, memo) =
+                    (tl.awake, tl.color, tl.calc.clone(), tl.stopwatch(), tl.sw_running(), tl.recording(), tl.last_memo.is_some());
+                drop(tl);
+                let pin = UI.with(|u| u.borrow().pin_open);
+                let nclips = extras::CLIPS.lock().unwrap().len();
+                let orange = 0xF7B08C;
+                // (icon, name, status line, lit, action)
+                let tiles: [(&str, &str, String, bool, ToolAct); 8] = [
+                    ("\u{E706}", "Uyanık tut", if awake { "Açık · uyumaz".into() } else { "Ctrl+Alt+C".into() }, awake, ToolAct::Awake),
+                    ("\u{E722}", "Ekran al", "Ctrl+Alt+S".into(), false, ToolAct::Shot),
+                    ("\u{E790}", "Renk seç", "Ctrl+Alt+P".into(), false, ToolAct::Color),
+                    (
+                        "\u{E8EF}",
+                        "Hesapla",
+                        calc.as_ref().map_or("Ctrl+Alt+K".into(), |(_, r)| format!("= {r}")),
+                        false,
+                        ToolAct::Calc,
+                    ),
+                    (
+                        "\u{E916}",
+                        "Kronometre",
+                        if sw_run || !sw.is_zero() { fmt_dur(sw) } else { "Başlat".into() },
+                        sw_run,
+                        ToolAct::Stopwatch,
+                    ),
+                    ("\u{E720}", "Ses kaydı", rec.map_or("Ctrl+Alt+R".into(), |r| format!("● {}", fmt_dur(r))), rec.is_some(), ToolAct::Memo),
+                    ("\u{E718}", "Adayı sabitle", if pin { "Açık kalıyor".into() } else { "Ctrl+Alt+N".into() }, pin, ToolAct::Pin),
+                    ("\u{E74D}", "Panoyu sil", format!("{nclips} öğe"), false, ToolAct::ClearClips),
+                ];
+                let gap = si(8);
+                let tw = (mw - gap * 3) / 4;
+                let th = (mh - gap) / 2;
+                for (i, (icon, name, status, lit, act)) in tiles.iter().enumerate() {
+                    let x = ml + (i as i32 % 4) * (tw + gap);
+                    let y = mt + (i as i32 / 4) * (th + gap);
+                    let fill = if *lit { 0.16 } else { 0.07 };
+                    c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, fill * ae);
+                    let ic_col = if *lit { if *act == ToolAct::Memo { 0xFF6B6B } else { orange } } else { WHITE };
+                    c.text(x + si(10), y + si(8), si(20), si(20), icon, &f.icon, ic_col, ae * 0.9, Align::Left);
+                    c.text(x + si(10), y + th - si(40), tw - si(14), si(18), name, &f.title, WHITE, ae, Align::Left);
+                    let sx = if *act == ToolAct::Color && color.is_some() { si(16) } else { 0 };
+                    if let (ToolAct::Color, Some(col)) = (act, color) {
+                        c.fill_rrect((x + si(10)) as f32, (y + th - si(19)) as f32, sf(11.0), sf(11.0), sf(3.0), col, ae);
+                    }
+                    let st = match (act, color) {
+                        (ToolAct::Color, Some(col)) => format!("#{col:06X}"),
+                        _ => status.clone(),
+                    };
+                    c.text(x + si(10) + sx, y + th - si(22), tw - si(14) - sx, si(16), &st, &f.small, WHITE, ae * 0.55, Align::Left);
+                    hits.push((RECT { left: x, top: y, right: x + tw, bottom: y + th }, Hit::Tool(*act)));
+                    // a small second button on a few tiles
+                    let small = match act {
+                        ToolAct::Stopwatch if !sw.is_zero() || sw_run => Some(("\u{E777}", ToolAct::StopwatchReset)),
+                        ToolAct::Memo if memo && rec.is_none() => Some(("\u{E838}", ToolAct::MemoOpen)),
+                        _ => None,
+                    };
+                    if let Some((g, a2)) = small {
+                        let bx = x + tw - si(28);
+                        let by = y + si(6);
+                        c.fill_rrect(bx as f32, by as f32, si(22) as f32, si(22) as f32, sf(11.0), WHITE, 0.1 * ae);
+                        c.text(bx, by, si(22), si(22), g, &f.small_icon, WHITE, ae * 0.8, Align::Center);
+                        hits.insert(0, (RECT { left: bx, top: by, right: bx + si(22), bottom: by + si(22) }, Hit::Tool(a2)));
+                    }
+                }
+                // the calculator's box opens along the bottom row
+                UI.with(|u| u.borrow_mut().ask_rect = RECT { left: ml, top: mb - si(34), right: mr, bottom: mb });
             }
             Tab::Notes => {
                 let notes = extras::notes();
@@ -1624,7 +1809,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
     // sample system usage only while someone looks at it
     sysmon::WANT.store(ae > 0.0 && tab == Tab::System, Ordering::Relaxed);
-    let want_audio = ae > 0.0 && tab == Tab::Music;
+    let want_audio = ae > 0.0;
     if want_audio && !audio::WANT.swap(true, Ordering::Relaxed) {
         audio::refresh();
     }
@@ -1680,7 +1865,7 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
                 (fmt_dur(r + Duration::from_millis(999)), lbl.into(), if t.running() { 0xF7B08C } else { grey })
             }
         }
-        Tab::Calendar => match extras::EVENTS.lock().unwrap().as_ref().and_then(|e| e.first().cloned()) {
+        Tab::Calendar => match extras::next_event() {
             Some(ev) => {
                 let (today, _) = extras::today();
                 let big = match ev.min {
@@ -1695,6 +1880,18 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
         },
         Tab::Clipboard => (extras::CLIPS.lock().unwrap().len().to_string(), "KOPYA".into(), 0x7FB8FF),
         Tab::Notes => (extras::notes().len().to_string(), "NOT".into(), 0xF7B08C),
+        Tab::Tools => {
+            let t = tools::TOOLS.lock().unwrap();
+            if let Some(r) = t.recording() {
+                (fmt_dur(r), "KAYIT".into(), 0xFF6B6B)
+            } else if t.sw_running() || !t.stopwatch().is_zero() {
+                (fmt_dur(t.stopwatch()), "KRONOMETRE".into(), if t.sw_running() { 0xF7B08C } else { grey })
+            } else if t.awake {
+                ("☕".into(), "UYANIK".into(), 0xF7B08C)
+            } else {
+                ("—".into(), "ARAÇLAR".into(), grey)
+            }
+        }
         Tab::Devices => match batts.iter().filter_map(|b| b.level.map(|l| (l, b.kind))).min_by_key(|x| x.0) {
             Some((l, k)) => (format!("%{l}"), upper(kind_name(k)), level_color(Some(l), false, green)),
             None => ("—".into(), "CİHAZ YOK".into(), grey),
@@ -2097,6 +2294,63 @@ fn on_gemini() {
     render();
 }
 
+/// A tool from its tile or its Ctrl+Alt shortcut.
+fn tool(a: ToolAct, hotkey: bool) {
+    let h = state::overlay();
+    match a {
+        ToolAct::Awake => {
+            let on = tools::toggle_awake();
+            if hotkey {
+                tray::balloon(h, "Uyanık tut", if on { "Bilgisayar ve ekran uyumayacak" } else { "Kapandı; normal uyku ayarları geçerli" });
+            }
+        }
+        ToolAct::Shot => tools::screenshot(),
+        ToolAct::Color if hotkey => tools::pick_color(h),
+        ToolAct::Color => tray::balloon(h, "Renk seç", "Fareyi istediğin rengin üstüne götür ve Ctrl+Alt+P'ye bas"),
+        ToolAct::Calc => {
+            let ready = UI.with(|u| {
+                let u = u.borrow();
+                u.t >= 1.0 && u.tab == Tab::Tools
+            });
+            if ready {
+                open_input(Purpose::Calc);
+            } else if state::settings().island() && !state::paused() {
+                UI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    u.calc_after_open = true;
+                    u.pin_until = Some(Instant::now() + Duration::from_secs(4));
+                });
+                open_island(Tab::Tools);
+            }
+        }
+        ToolAct::Stopwatch => tools::stopwatch_toggle(),
+        ToolAct::StopwatchReset => tools::stopwatch_reset(),
+        ToolAct::Memo => tools::memo_toggle(h),
+        ToolAct::MemoOpen => tools::open_memos(),
+        ToolAct::Pin => {
+            let on = UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.pin_open = !u.pin_open;
+                u.pin_open
+            });
+            if on {
+                if UI.with(|u| u.borrow().t) < 1.0 {
+                    open_island(UI.with(|u| u.borrow().tab));
+                }
+            } else {
+                maybe_collapse();
+            }
+        }
+        ToolAct::ClearClips => extras::clear_clips(),
+    }
+    if tools::ticking() {
+        unsafe {
+            SetTimer(Some(h), T_TIMER, 1000, None);
+        }
+    }
+    render();
+}
+
 fn open_island(tab: Tab) {
     set_clickthru(false);
     let start = UI.with(|u| {
@@ -2115,7 +2369,7 @@ fn open_island(tab: Tab) {
 }
 
 fn maybe_collapse() {
-    let hovered = UI.with(|u| u.borrow().isl_hover.is_some());
+    let hovered = UI.with(|u| u.borrow().isl_hover.is_some() || u.borrow().drag.is_some());
     if hovered || pinned() {
         return;
     }
@@ -2241,6 +2495,9 @@ fn anim_step(h: HWND) {
                 if ask {
                     open_ask();
                 }
+                if UI.with(|u| std::mem::take(&mut u.borrow_mut().calc_after_open)) {
+                    open_input(Purpose::Calc);
+                }
             } else {
                 let _ = KillTimer(Some(h), T_PROGRESS);
                 input::close();
@@ -2249,6 +2506,104 @@ fn anim_step(h: HWND) {
             }
         }
     }
+}
+
+fn lp_point(lp: LPARAM) -> POINT {
+    POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 }
+}
+
+fn bar_frac(r: &RECT, x: i32) -> f32 {
+    // the bars have a few px of slack on each side
+    let k = ((x - r.left) as f32 / (r.right - r.left).max(1) as f32).clamp(0.0, 1.0);
+    ((k - 0.02) / 0.96).clamp(0.0, 1.0)
+}
+
+fn apply_drag(kind: Hit, v: f32, done: bool) {
+    match kind {
+        Hit::Vol(true) => audio::set_app(v),
+        Hit::Vol(false) => audio::set_master(v),
+        Hit::Seek if done => {
+            let end = state::STATE.lock().unwrap().media.as_ref().map_or(0, |m| m.end);
+            if end > 0 {
+                state::media_cmd(Cmd::Seek((end as f64 * v as f64) as i64));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pressing on a volume bar or the timeline grabs its knob.
+fn drag_start(h: HWND, lp: LPARAM) {
+    if h != state::island() {
+        return;
+    }
+    let pt = lp_point(lp);
+    let found = UI.with(|u| {
+        let u = u.borrow();
+        u.hits
+            .iter()
+            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+            .copied()
+    });
+    if let Some((r, kind)) = found {
+        let v = bar_frac(&r, pt.x);
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.drag = Some((r, kind));
+            u.drag_val = v;
+        });
+        unsafe {
+            SetCapture(h);
+        }
+        apply_drag(kind, v, false);
+        render_island_frame();
+    }
+}
+
+fn drag_move(h: HWND, lp: LPARAM) -> bool {
+    let Some((r, kind)) = UI.with(|u| u.borrow().drag) else { return false };
+    let v = bar_frac(&r, lp_point(lp).x);
+    UI.with(|u| u.borrow_mut().drag_val = v);
+    apply_drag(kind, v, false);
+    let _ = h;
+    render_island_frame();
+    true
+}
+
+fn drag_end(_h: HWND, lp: LPARAM) -> bool {
+    let Some((r, kind)) = UI.with(|u| u.borrow_mut().drag.take()) else { return false };
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    apply_drag(kind, bar_frac(&r, lp_point(lp).x), true);
+    render_island_frame();
+    // released outside the island: let it close as usual
+    maybe_collapse();
+    true
+}
+
+/// While dragging this bar, the knob follows the mouse.
+fn dragged(kind: Hit) -> Option<f32> {
+    UI.with(|u| {
+        let u = u.borrow();
+        match u.drag {
+            Some((_, k)) if std::mem::discriminant(&k) == std::mem::discriminant(&kind) => match (k, kind) {
+                (Hit::Vol(a), Hit::Vol(b)) if a != b => None,
+                _ => Some(u.drag_val),
+            },
+            _ => None,
+        }
+    })
+}
+
+/// A thin bar with a round knob.
+#[allow(clippy::too_many_arguments)]
+fn slider(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, v: f32, color: u32, a: f32, unit: f32) {
+    let yb = (y + h / 2) as f32 - 2.0 * unit;
+    let fw = w as f32 * v.clamp(0.0, 1.0);
+    c.fill_rrect(x as f32, yb, w as f32, 4.0 * unit, 2.0 * unit, WHITE, 0.16 * a);
+    c.fill_rrect(x as f32, yb, fw, 4.0 * unit, 2.0 * unit, color, 0.9 * a);
+    c.fill_rrect(x as f32 + fw - 5.0 * unit, yb - 3.0 * unit, 10.0 * unit, 10.0 * unit, 5.0 * unit, WHITE, a);
 }
 
 fn on_click(h: HWND, lp: LPARAM) {
@@ -2282,6 +2637,29 @@ fn on_click(h: HWND, lp: LPARAM) {
             }
         }
         Some(Hit::Mute) => audio::toggle_mute(),
+        Some(Hit::CalPrev | Hit::CalNext) => {
+            let d = if matches!(hit, Some(Hit::CalPrev)) { -1 } else { 1 };
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.cal_off = (u.cal_off + d).clamp(-24, 24);
+                u.cal_sel = None;
+                u.list_scroll = 0;
+            });
+            render_island_frame();
+        }
+        Some(Hit::Tool(a)) => tool(a, false),
+        Some(Hit::ClipDel(i)) => {
+            extras::remove_clip(i);
+            render_island_frame();
+        }
+        Some(Hit::CalDay(day)) => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.cal_sel = Some(day);
+                u.list_scroll = 0;
+            });
+            render_island_frame();
+        }
         Some(Hit::Tab(tab)) => {
             input::close();
             UI.with(|u| {
@@ -2537,7 +2915,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             settings_win::refresh();
         }
         state::WM_APP_AUDIO => {
-            if UI.with(|u| u.borrow().tab == Tab::Music) {
+            if UI.with(|u| u.borrow().t > 0.0) {
                 render_island_frame();
             }
         }
@@ -2554,6 +2932,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         state::WM_APP_OPEN => settings_win::open(),
         WM_HOTKEY if wp.0 as i32 == HOTKEY_ASK => ask_anywhere(),
         WM_HOTKEY if wp.0 as i32 == HOTKEY_TALK => talk(),
+        WM_HOTKEY => {
+            if let Some((_, _, act)) = HOTKEY_TOOLS.iter().find(|t| t.0 == wp.0 as i32) {
+                tool(*act, true);
+            }
+        }
         WM_COPYDATA => {
             let cds = &*(lp.0 as *const COPYDATASTRUCT);
             if cds.dwData == claude::MAGIC && !cds.lpData.is_null() {
@@ -2620,7 +3003,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if state::settings().speak {
                         voice::speak("Süre doldu. Biraz mola ver.");
                     }
-                } else if !extras::TIMER.lock().unwrap().running() {
+                } else if !extras::TIMER.lock().unwrap().running() && !tools::ticking() {
                     let _ = KillTimer(Some(h), T_TIMER);
                 }
                 render();
@@ -2631,7 +3014,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             _ => {}
         },
-        WM_MOUSEMOVE => on_hover(h),
+        WM_MOUSEMOVE => {
+            if !drag_move(h, lp) {
+                on_hover(h);
+            }
+        }
+        WM_LBUTTONDOWN => drag_start(h, lp),
+        WM_LBUTTONUP if drag_end(h, lp) => {}
         // the island's leave comes from poll_cursor
         WM_MOUSELEAVE if h != state::island() => on_leave(h),
         WM_LBUTTONUP => on_click(h, lp),
@@ -2738,6 +3127,9 @@ pub fn run() {
         extras::watch_clipboard(h);
         let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
         let _ = RegisterHotKey(Some(h), HOTKEY_TALK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
+        for (id, key, _) in HOTKEY_TOOLS {
+            let _ = RegisterHotKey(Some(h), id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key as u32);
+        }
 
         // TEPE_PREVIEW=home|music|claude|gemini|system|devices starts with the
         // island open, for screenshots and testing without a mouse
@@ -2756,6 +3148,7 @@ pub fn run() {
                     "calendar" => Tab::Calendar,
                     "clipboard" => Tab::Clipboard,
                     "notes" => Tab::Notes,
+                    "tools" => Tab::Tools,
                     "devices" => Tab::Devices,
                     _ => Tab::Home,
                 };

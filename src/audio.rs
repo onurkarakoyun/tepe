@@ -65,9 +65,27 @@ pub fn spawn() {
     let _ = TX.set(Mutex::new(tx));
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let mut carry: Option<Op> = None;
         loop {
-            let op = match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(op) => Some(op),
+            let got = match carry.take() {
+                Some(op) => Ok(op),
+                None => rx.recv_timeout(Duration::from_secs(1)),
+            };
+            let op = match got {
+                Ok(mut op) => {
+                    // a dragged knob sends many: only the latest matters
+                    while let Ok(next) = rx.try_recv() {
+                        let same = matches!((&op, &next), (Op::Master(_), Op::Master(_)) | (Op::App(_), Op::App(_)) | (_, Op::Refresh));
+                        if !same {
+                            carry = Some(next);
+                            break;
+                        }
+                        if !matches!(next, Op::Refresh) {
+                            op = next;
+                        }
+                    }
+                    Some(op)
+                }
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
             };

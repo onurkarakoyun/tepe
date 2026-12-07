@@ -104,8 +104,13 @@ pub struct ClipImage {
 
 const CF_DIB: u32 = 8;
 /// images are big: keep only a few, and none over this size
-const MAX_IMAGES: usize = 4;
-const MAX_DIB: usize = 40 << 20;
+/// texts are tiny; this is only a safety net
+const MAX_CLIPS: usize = 1000;
+
+/// Memory the pictures may use in all (Settings › İçerik).
+fn image_budget() -> usize {
+    (state::settings().clip_mb() as usize) << 20
+}
 const THUMB: usize = 64;
 
 fn hash(b: &[u8]) -> u64 {
@@ -166,7 +171,7 @@ fn clipboard_image(h: HWND) -> Option<ClipImage> {
             let size = GlobalSize(g);
             let p = GlobalLock(g) as *const u8;
             if !p.is_null() {
-                if size > 0 && size <= MAX_DIB {
+                if size > 0 && size <= image_budget() {
                     dib = Some(std::slice::from_raw_parts(p, size).to_vec());
                 }
                 let _ = GlobalUnlock(g);
@@ -218,16 +223,28 @@ pub fn on_clipboard(h: HWND) {
         _ => true,
     });
     c.insert(0, clip);
-    c.truncate(20);
-    // drop the oldest pictures beyond the few we keep
-    let mut seen = 0;
+    c.truncate(MAX_CLIPS);
+    // drop the oldest pictures once they use more than the budget
+    let budget = image_budget();
+    let mut used = 0;
     c.retain(|x| match x {
-        Clip::Image(_) => {
-            seen += 1;
-            seen <= MAX_IMAGES
+        Clip::Image(img) => {
+            used += img.dib.len();
+            used <= budget
         }
         _ => true,
     });
+}
+
+pub fn remove_clip(i: usize) {
+    let mut c = CLIPS.lock().unwrap();
+    if i < c.len() {
+        c.remove(i);
+    }
+}
+
+pub fn clear_clips() {
+    CLIPS.lock().unwrap().clear();
 }
 
 /// Puts a remembered text or picture back on the clipboard.
@@ -477,7 +494,7 @@ pub fn spawn_calendar() {
                     }
                 }
                 all.sort_by_key(|e| (e.day, e.min.unwrap_or(-1)));
-                all.truncate(40);
+                all.truncate(3000);
                 // one broken link shouldn't hide the others
                 let first_err = info.iter().find_map(|r| r.as_ref().err().cloned());
                 let ok = info.iter().any(|r| r.is_ok());
@@ -520,7 +537,7 @@ fn fetch(url: &str) -> Result<(Vec<Event>, Option<String>), String> {
 }
 
 // civil date <-> days since 1970-01-01 (Howard Hinnant's algorithms)
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -605,7 +622,11 @@ fn upcoming(ics: &str) -> Vec<Event> {
         }
     }
     let (now_day, now_min) = today();
-    let end_day = now_day + 7;
+    // the month view can go back a month and ahead a few
+    let (y, m, _) = civil_from_days(now_day);
+    let from_day = add_months(days_from_civil(y, m, 1), -1).unwrap_or(now_day - 31);
+    let end_day = now_day + 125;
+    let _ = now_min;
     let mut out = Vec::new();
     let mut start: Option<(i64, Option<i32>)> = None;
     let (mut title, mut rrule, mut skip, mut exdates) = (String::new(), None::<String>, false, Vec::<i64>::new());
@@ -630,14 +651,11 @@ fn upcoming(ics: &str) -> Vec<Event> {
                 continue;
             }
             let t = if title.is_empty() { "(Başlıksız)".to_string() } else { unescape(&title) };
-            for d in occurrences(d0, rrule.as_deref(), now_day, end_day) {
+            for d in occurrences(d0, rrule.as_deref(), from_day, end_day) {
                 if exdates.contains(&d) {
                     continue;
                 }
-                let past = d < now_day || (d == now_day && m0.is_some_and(|m| m + 60 < now_min));
-                if !past {
-                    out.push(Event { day: d, min: m0, title: t.clone(), cal: 0 });
-                }
+                out.push(Event { day: d, min: m0, title: t.clone(), cal: 0 });
             }
             continue;
         }
@@ -655,8 +673,14 @@ fn upcoming(ics: &str) -> Vec<Event> {
         }
     }
     out.sort_by_key(|e| (e.day, e.min.unwrap_or(-1)));
-    out.truncate(30);
+    out.truncate(1500);
     out
+}
+
+/// The next event that hasn't started yet (or started within the hour).
+pub fn next_event() -> Option<Event> {
+    let (today, now) = today();
+    EVENTS.lock().unwrap().as_ref()?.iter().find(|e| e.day > today || (e.day == today && e.min.is_none_or(|m| m + 60 >= now))).cloned()
 }
 
 /// Days of a (possibly recurring) event that fall in [from, to].

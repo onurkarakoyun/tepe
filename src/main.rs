@@ -16,6 +16,7 @@ mod overlay;
 mod settings_win;
 mod state;
 mod sysmon;
+mod tools;
 mod tray;
 mod voice;
 

@@ -24,6 +24,7 @@ enum Act {
     Accent(u32),
     Size(u32),
     Gestures,
+    ClipMem(u32),
     Lyrics,
     GeminiKey,
     GeminiGet,
@@ -384,6 +385,11 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 row("Pil seviyeleri", Some("Görev çubuğu şeridinde"), Ctrl::Toggle(set.batteries, Act::Batteries)),
                 row("Şarkı sözleri", Some("Adanın Müzik sekmesinde; lrclib.net'ten bulunur"), Ctrl::Toggle(set.lyrics, Act::Lyrics)),
                 row("Düşük pil bildirimi", Some("%15'in altına inince bir kez uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
+                row(
+                    "Pano resim belleği",
+                    Some("Kopyalanan resimler en çok bu kadar yer kaplar"),
+                    Ctrl::Seg(vec!["100 MB", "250 MB", "500 MB", "1 GB"], set.clip_mem as usize, (0..4).map(Act::ClipMem).collect()),
+                ),
             ],
         ),
         3 => {
@@ -510,6 +516,7 @@ fn apply(h: HWND, a: Act) {
         Act::Accent(a) => s.accent = a,
         Act::Size(z) => s.size = z,
         Act::Gestures => s.gestures = !s.gestures,
+        Act::ClipMem(m) => s.clip_mem = m,
         Act::Lyrics => s.lyrics = !s.lyrics,
         Act::Wake => s.wake = !s.wake,
         Act::Speak => s.speak = !s.speak,
