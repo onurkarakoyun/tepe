@@ -69,6 +69,7 @@ const T_BLINK: usize = 6;
 const T_POLL: usize = 7;
 const T_TIMER: usize = 8;
 const T_FLASH: usize = 9;
+const T_GOAL: usize = 10;
 const HOTKEY_ASK: i32 = 1;
 const HOTKEY_TALK: i32 = 2;
 /// Ctrl+Alt + key: the tools
@@ -211,6 +212,10 @@ enum Hit {
     MixMute(usize),
     Game(usize),
     AiAct(usize),
+    /// Futbol: open the n-th match of the list, a side of the open match, go back
+    FbMatch(usize),
+    FbTeam(bool),
+    FbBack,
 }
 
 struct Ui {
@@ -255,6 +260,10 @@ struct Ui {
     pin_open: bool,
     /// Araçlar: 0 tiles, 1 mixer, 2 games, 3 AI actions
     tool_view: u8,
+    /// Futbol: 0 list, 1 a match, 2 a team
+    fb_view: u8,
+    /// Nova's chat length and error last seen, to tell a new answer from other news
+    gem_seen: (usize, bool),
     cal_sel: Option<i64>,
     /// a slider being dragged (its rect and kind) and where it is now, 0..1
     drag: Option<(RECT, Hit)>,
@@ -299,6 +308,8 @@ impl Default for Ui {
             cal_off: 0,
             pin_open: false,
             tool_view: 0,
+            fb_view: 0,
+            gem_seen: (0, false),
             cal_sel: None,
             drag_val: 0.0,
             last_active: Instant::now(),
@@ -367,10 +378,10 @@ fn env() -> Option<Env> {
                     }
                     prev = Some(w2);
                 }
-                return Some(Env { tb: tb2, notify_left: 0, mon: rect, dpi: dx, light: state::light_taskbar() && !set.custom_bar, set });
+                return Some(Env { tb: tb2, notify_left: 0, mon: rect, dpi: dx, light: state::light_taskbar(), set });
             }
         }
-        Some(Env { tb, notify_left, mon: mi.rcMonitor, dpi, light: state::light_taskbar() && !set.custom_bar, set })
+        Some(Env { tb, notify_left, mon: mi.rcMonitor, dpi, light: state::light_taskbar(), set })
     }
 }
 
@@ -1072,6 +1083,27 @@ fn render_island(h: HWND, e: &Env) -> bool {
         Some(_) => si(12) + face_w + si(10) + eq_w + lead + si(12),
         None => si(104),
     };
+    // ---- a goal: the notch widens for a few seconds with a bouncing ball, then the score
+    let goal = crate::football::GOAL_FX.lock().unwrap().clone().filter(|g| g.at.elapsed().as_secs_f32() < crate::football::GOAL_FX_SECS);
+    let (gk, gcw) = match &goal {
+        Some(g) => {
+            let el = g.at.elapsed().as_secs_f32();
+            let k = (el / 0.35).min((crate::football::GOAL_FX_SECS - el) / 0.45).clamp(0.0, 1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            let m = Canvas::new(1, 1);
+            let wd = |s: &str, fnt: &Font| m.as_ref().map_or(0, |m| m.measure(s, fnt));
+            let (hf, af) = if g.home_scored { (&f.title_big, &f.sub) } else { (&f.sub, &f.title_big) };
+            let line = wd(&g.home, hf) + wd(&format!("{} - {}", g.hs, g.aws), &f.title_big) + wd(&g.away, af) + si(24);
+            (k, si(16) + si(22) + si(10) + line.max(wd("GOOOL!", &f.lyric)) + si(18))
+        }
+        None => (0.0, 0),
+    };
+    let cw = if gk > 0.0 { lerp(cw as f32, gcw.max(cw) as f32, gk) as i32 } else { cw };
+    if goal.is_some() {
+        unsafe {
+            SetTimer(Some(state::overlay()), T_GOAL, 33, None);
+        }
+    }
 
     // ---- expanded geometry: fixed, like a small device screen
     let tab = UI.with(|u| u.borrow().tab);
@@ -1094,6 +1126,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
     let accent = e.set.accent_color(cover.as_ref().map(|c| c.accent));
     let rim = match busy {
+        _ if gk > 0.0 => Some(0x5BD68A),
         Some(CState::Permission) => Some(0xF29D2E),
         Some(CState::Working) => Some(0xD9663E),
         Some(CState::Done) => Some(0x3BB25A),
@@ -1124,6 +1157,42 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
     // ---- compact content, fading out as the notch opens
     let ac = (1.0 - t / 0.35).clamp(0.0, 1.0);
+    let (ac, ag) = (ac * (1.0 - gk), ac * gk);
+    if let (Some(g), true) = (&goal, ag > 0.0) {
+        let el = g.at.elapsed().as_secs_f32();
+        let x0 = cx_c + si(16);
+        let bs = si(22);
+        // the ball bounces in, then keeps a small hop
+        let amp = if el < 1.4 { sf(7.0) } else { sf(2.5) };
+        let hop = ((el * 7.0).sin()).abs() * amp;
+        let squash = if hop < sf(0.8) { sf(2.0) } else { 0.0 };
+        let by = (ch - bs) as f32 / 2.0 + sf(3.0) - hop;
+        c.text(x0 - squash as i32 / 2, by as i32, bs + squash as i32, bs, "\u{26BD}", &f.sym, WHITE, ag, Align::Center);
+        // its shadow on the floor of the notch
+        let sw = sf(12.0) - hop;
+        c.fill_rrect(x0 as f32 + (bs as f32 - sw) / 2.0, (ch - si(5)) as f32, sw, sf(2.0), sf(1.0), 0x5BD68A, 0.35 * ag);
+        let tx = x0 + bs + si(10);
+        let intro = (1.0 - (el - 1.3) / 0.3).clamp(0.0, 1.0);
+        if intro > 0.0 {
+            let pop = 1.0 - (1.0 - (el / 0.4).min(1.0)).powi(2);
+            c.text(tx, 0, cw, ch, "GOOOL!", &f.lyric, 0x5BD68A, ag * intro * pop, Align::Left);
+        }
+        let la = ag * (1.0 - intro);
+        if la > 0.0 {
+            let (hf, af) = if g.home_scored { (&f.title_big, &f.sub) } else { (&f.sub, &f.title_big) };
+            let (ha, aa) = if g.home_scored { (1.0, 0.6) } else { (0.6, 1.0) };
+            let score = format!("{} - {}", g.hs, g.aws);
+            let mut x = tx;
+            let w1 = c.measure(&g.home, hf);
+            c.text(x, 0, w1 + si(2), ch, &g.home, hf, WHITE, la * ha, Align::Left);
+            x += w1 + si(12);
+            let w2 = c.measure(&score, &f.title_big);
+            c.text(x, 0, w2 + si(2), ch, &score, &f.title_big, 0x5BD68A, la, Align::Left);
+            x += w2 + si(12);
+            let w3 = c.measure(&g.away, af);
+            c.text(x, 0, w3 + si(2), ch, &g.away, af, WHITE, la * aa, Align::Left);
+        }
+    }
     if ac > 0.0 {
         let fx = if compact.is_some() { (cx_c + si(12) + face_w / 2) as f32 } else { (cx_c + cw / 2) as f32 };
         draw_face(&mut c, fx, ch as f32 / 2.0, sf(1.6), md_face, ac, &f);
@@ -1369,8 +1438,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     } else {
                         ("Claude Code bağlı değil", "Ayarlar › Claude Code'a bağla")
                     };
-                    c.text(ml, mt + si(40), mw, si(22), msg, &f.title, WHITE, ae * 0.85, Align::Left);
-                    c.text(ml, mt + si(62), mw, si(18), hint, &f.sub, WHITE, ae * 0.45, Align::Left);
+                    // with nothing running, the usage takes the tab
+                    let uh = mh - si(24);
+                    draw_usage(&mut c, ml, mt, mw, uh, &f, ae, e.dpi);
+                    c.text(ml, mb - si(18), mw, si(18), &format!("{msg} · {hint}"), &f.small, WHITE, ae * 0.4, Align::Left);
                 }
                 Some(s) => {
                     let title = if s.prompt.is_empty() { s.project.clone() } else { s.prompt.clone() };
@@ -1381,9 +1452,18 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     card(&mut c, ml, ly, mw, lh2, sf(10.0), ae);
                     c.text(ml + si(10), ly + si(4), mw - si(20), si(16), &upper(&s.project), &f.label, WHITE, ae * 0.45, Align::Left);
                     let others = sessions.len().saturating_sub(1);
+                    let us = crate::usage::USAGE.lock().unwrap().clone();
+                    let mut right = match us.window_start {
+                        Some(st) => {
+                            let left = (st + 5 * 3600 - crate::usage::now_unix()).max(0);
+                            format!("5 sa: {} token · {} sa {} dk kaldı", crate::usage::short(us.window_tokens), left / 3600, left % 3600 / 60)
+                        }
+                        None => String::new(),
+                    };
                     if others > 0 {
-                        c.text(ml, ly + si(4), mw - si(10), si(16), &format!("+{others} oturum"), &f.label, WHITE, ae * 0.45, Align::Right);
+                        right = if right.is_empty() { format!("+{others} oturum") } else { format!("+{others} oturum · {right}") };
                     }
+                    c.text(ml, ly + si(4), mw - si(10), si(16), &right, &f.label, WHITE, ae * 0.45, Align::Right);
                     let lines: Vec<&String> = s.recent.iter().rev().take(2).collect();
                     for (i, l) in lines.iter().rev().enumerate() {
                         let yy = ly + si(22) + i as i32 * si(19);
@@ -1758,6 +1838,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     }
                 }
             }
+            Tab::Football if UI.with(|u| u.borrow().fb_view) > 0 => {
+                draw_fb_detail(&mut c, &f, &mut hits, (ml, mt, mr, mb), ae, e.dpi);
+            }
             Tab::Football => {
                 use crate::football::{Phase, LEAGUES};
                 let ms = crate::football::MATCHES.lock().unwrap().clone();
@@ -1810,6 +1893,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             c.fill_rrect((mid - sw / 2) as f32, (y + si(4)) as f32, sw as f32, (hgt - si(8)) as f32, sf(6.0), WHITE, 0.1 * ae);
                             c.text(mid - sw / 2, y, sw, hgt, &score, &f.title, WHITE, ae, Align::Center);
                             c.text(mid + sw / 2 + si(4), y, tw2, hgt, &m.away, fw, WHITE, ae, Align::Left);
+                            hits.push((RECT { left: ml, top: y, right: mr, bottom: y + hgt }, Hit::FbMatch(start + i)));
                         }
                     }
                 }
@@ -2543,7 +2627,10 @@ fn on_claude(h: HWND, json: &str) {
 
 /// An answer arrived, the text box closed, or the voice changed state.
 fn on_gemini() {
-    let st = gemini::CHAT.lock().unwrap().status.clone();
+    let (st, turns) = {
+        let c = gemini::CHAT.lock().unwrap();
+        (c.status.clone(), c.turns.len())
+    };
     let vb = voice_busy();
     if vb && !state::paused() && state::settings().island() {
         // talking to Nova opens the island on her tab
@@ -2562,7 +2649,13 @@ fn on_gemini() {
         if st == Status::Waiting {
             u.gem_scroll = 0;
         }
-        if answered && u.tab == Tab::Gemini && u.t > 0.0 {
+        // only a new answer (or error) holds the island open, not every voice or AI update
+        let err = matches!(st, Status::Error(_));
+        let fresh = answered && (turns, err) != u.gem_seen && (turns > u.gem_seen.0 || err);
+        if answered {
+            u.gem_seen = (turns, err);
+        }
+        if fresh && u.tab == Tab::Gemini && u.t > 0.0 {
             // leave the answer up for a while even without the mouse
             u.pin_until = Some(Instant::now() + Duration::from_secs(if u.isl_hover.is_some() { 1 } else { 25 }));
         }
@@ -2650,6 +2743,161 @@ fn tool(a: ToolAct, hotkey: bool) {
         }
     }
     render();
+}
+
+/// Futbol's match and team pages, under a header with a back button.
+fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, mt, mr, mb): (i32, i32, i32, i32), ae: f32, dpi: u32) {
+    use crate::football::{Kind, Phase, LEAGUES};
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let mw = mr - ml;
+    let hh = si(24);
+    let back = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>| {
+        c.fill_rrect(ml as f32, mt as f32, hh as f32, hh as f32, sf(12.0), WHITE, 0.1 * ae);
+        c.text(ml, mt, hh, hh, "\u{E72B}", &f.small_icon, WHITE, ae * 0.9, Align::Center);
+        hits.push((RECT { left: ml, top: mt, right: ml + hh, bottom: mt + hh }, Hit::FbBack));
+    };
+    let note = |c: &mut Canvas, s: &str| c.text(ml, mt, mw, mb - mt, s, &f.sub, WHITE, ae * 0.5, Align::Center);
+    let orange = 0xF7B08C;
+    let red = 0xFF6B6B;
+    if UI.with(|u| u.borrow().fb_view) == 2 {
+        let team = crate::football::TEAM.lock().unwrap().clone();
+        back(c, hits);
+        let t = match team {
+            None => return note(c, "Takım yükleniyor…"),
+            Some(Err(e)) => return note(c, &e),
+            Some(Ok(t)) => t,
+        };
+        c.text(ml + hh + si(10), mt, mw / 2, hh, &t.name, &f.title_big, WHITE, ae, Align::Left);
+        c.text(ml + mw / 2, mt, mw / 2, hh, LEAGUES[t.league].1, &f.small, WHITE, ae * 0.5, Align::Right);
+        let top = mt + si(34);
+        let cw = (mw - si(10)) / 2;
+        let rh = si(26);
+        for (col, (title, games)) in [("Son maçlar", &t.results), ("Sıradaki maçlar", &t.fixtures)].into_iter().enumerate() {
+            let x = ml + col as i32 * (cw + si(10));
+            c.text(x, top, cw, si(18), title, &f.label, WHITE, ae * 0.5, Align::Left);
+            if games.is_empty() {
+                c.text(x, top + si(22), cw, si(20), "—", &f.sub, WHITE, ae * 0.4, Align::Left);
+            }
+            for (i, g) in games.iter().enumerate() {
+                let y = top + si(22) + i as i32 * rh;
+                if y + rh > mb + si(4) {
+                    break;
+                }
+                card(c, x, y, cw, rh - si(4), sf(7.0), ae);
+                let (_, mo, d) = extras::civil_from_days(g.day);
+                let when = match g.score {
+                    Some(_) => format!("{d:02}.{mo:02}"),
+                    None => format!("{d:02}.{mo:02} {:02}:{:02}", g.min / 60, g.min % 60),
+                };
+                c.text(x + si(8), y, si(80), rh - si(4), &when, &f.small, WHITE, ae * 0.55, Align::Left);
+                let ox = x + if g.score.is_some() { si(52) } else { si(86) };
+                let opp = format!("{} {}", if g.at_home { "vs" } else { "@" }, g.opp);
+                c.text(ox, y, x + cw - si(44) - ox, rh - si(4), &opp, &f.body, WHITE, ae, Align::Left);
+                if let Some((a, b)) = g.score {
+                    let (lt, col) = if a > b { ("G", 0x5BD68A) } else if a < b { ("M", red) } else { ("B", 0x9A9A9A) };
+                    let bx = x + cw - si(40);
+                    c.text(bx - si(4), y, si(24), rh - si(4), &format!("{a}-{b}"), &f.label, WHITE, ae * 0.9, Align::Right);
+                    c.fill_rrect((bx + si(22)) as f32, (y + si(4)) as f32, si(14) as f32, si(14) as f32, sf(4.0), col, ae);
+                    c.text(bx + si(22), y + si(4), si(14), si(14), lt, &f.label, 0x101010, ae, Align::Center);
+                }
+            }
+        }
+        return;
+    }
+    let det = crate::football::DETAIL.lock().unwrap().clone();
+    back(c, hits);
+    let d = match det {
+        None => return note(c, "Maç yükleniyor…"),
+        Some(Err(e)) => return note(c, &e),
+        Some(Ok(d)) => d,
+    };
+    // header: home  score  away, the clock under the score
+    let mid = ml + mw / 2;
+    let sw = si(96);
+    let nw = mw / 2 - sw / 2 - hh - si(14);
+    let hy = mt - si(2);
+    let hl = (hh + si(4)) as i32;
+    c.text(mid - sw / 2 - nw - si(6), hy, nw, hl, &d.home.1, &f.title_big, WHITE, ae, Align::Right);
+    hits.push((RECT { left: mid - sw / 2 - nw - si(6), top: hy, right: mid - sw / 2, bottom: hy + hl }, Hit::FbTeam(true)));
+    c.text(mid + sw / 2 + si(6), hy, nw, hl, &d.away.1, &f.title_big, WHITE, ae, Align::Left);
+    hits.push((RECT { left: mid + sw / 2, top: hy, right: mid + sw / 2 + si(6) + nw, bottom: hy + hl }, Hit::FbTeam(false)));
+    let score = if d.phase == Phase::Pre { "–".to_string() } else { format!("{} - {}", d.hs, d.aws) };
+    c.text(mid - sw / 2, hy - si(2), sw, hl, &score, &f.big_num, WHITE, ae, Align::Center);
+    let ccol = if d.phase == Phase::Live { red } else { WHITE };
+    if d.phase == Phase::Live {
+        let tw = c.measure(&d.clock, &f.label);
+        c.fill_rrect((mid - tw / 2 - si(10)) as f32, (hy + hl + si(5)) as f32, sf(6.0), sf(6.0), sf(3.0), red, ae);
+    }
+    c.text(mid - sw, hy + hl, sw * 2, si(16), &d.clock, &f.label, ccol, ae * 0.85, Align::Center);
+    let top = mt + hl + si(20);
+    // left: what happened; right: the numbers
+    let ew = mw * 9 / 20;
+    let sx = ml + ew + si(14);
+    let sw2 = mr - sx;
+    let rh = si(20);
+    let evs: Vec<_> = d.events.iter().filter(|e| e.kind != Kind::Sub).collect();
+    let per = ((mb - top) / rh).max(1) as usize;
+    let srh = si(22);
+    let sper = ((mb - top + si(4)) / srh).max(1) as usize;
+    // one wheel scrolls both columns
+    let more = evs.len().saturating_sub(per).max(d.stats.len().saturating_sub(sper));
+    let scroll = UI.with(|u| u.borrow().list_scroll).min(more);
+    UI.with(|u| u.borrow_mut().list_len = more);
+    let start = scroll.min(evs.len().saturating_sub(per));
+    if evs.is_empty() {
+        c.text(ml, top, ew, rh, if d.phase == Phase::Pre { "Maç henüz başlamadı" } else { "Henüz önemli an yok" }, &f.sub, WHITE, ae * 0.45, Align::Left);
+    }
+    for (i, e) in evs.iter().skip(start).take(per).enumerate() {
+        let y = top + i as i32 * rh;
+        let (ic, col) = match e.kind {
+            Kind::Goal | Kind::PenGoal => ("\u{26BD}", WHITE),
+            Kind::OwnGoal => ("\u{26BD}", red),
+            Kind::PenMiss => ("\u{2715}", red),
+            Kind::Yellow => ("", 0xF5D33B),
+            Kind::Red => ("", red),
+            _ => ("·", WHITE),
+        };
+        // "Marc Pubill" -> "M. Pubill"
+        let name = match e.player.split_once(' ') {
+            Some((a, b)) if e.player.chars().count() > 10 => format!("{}. {b}", a.chars().next().unwrap_or(' ')),
+            _ => e.player.clone(),
+        };
+        let who = match e.kind {
+            Kind::OwnGoal => format!("{name} (k.k.)"),
+            Kind::PenGoal => format!("{name} (pen.)"),
+            Kind::PenMiss => format!("{name} kaçırdı"),
+            _ => name,
+        };
+        // home on the left half, away on the right
+        let half = ew / 2;
+        let x = if e.home { ml } else { ml + half };
+        c.text(x, y, si(30), rh, &e.min, &f.label, WHITE, ae * 0.5, Align::Left);
+        let ix = x + si(32);
+        if ic.is_empty() {
+            c.fill_rrect(ix as f32 + sf(2.0), (y + rh / 2 - si(6)) as f32, sf(9.0), sf(12.0), sf(2.0), col, ae);
+        } else {
+            c.text(ix, y, si(14), rh, ic, &f.sym, col, ae, Align::Center);
+        }
+        let bold = if e.kind.goal() { &f.label } else { &f.small };
+        c.text(ix + si(18), y, half - si(52), rh, &who, bold, WHITE, ae * 0.9, Align::Left);
+    }
+    c.fill_rrect((sx - si(8)) as f32, top as f32, sf(1.0), (mb - top) as f32, 0.0, WHITE, 0.08 * ae);
+    if d.stats.is_empty() {
+        c.text(sx, top, sw2, rh, "İstatistik yok", &f.sub, WHITE, ae * 0.45, Align::Left);
+    }
+    let sstart = scroll.min(d.stats.len().saturating_sub(sper));
+    for (i, s) in d.stats.iter().skip(sstart).take(sper).enumerate() {
+        let y = top + i as i32 * srh;
+        c.text(sx, y, si(36), si(15), &s.home, &f.label, WHITE, ae, Align::Left);
+        c.text(sx, y, sw2, si(15), s.label, &f.small, WHITE, ae * 0.6, Align::Center);
+        c.text(mr - si(36), y, si(36), si(15), &s.away, &f.label, WHITE, ae, Align::Right);
+        // a two-tone bar: the home side's share in orange
+        let by = y + si(16);
+        let hw = (sw2 as f32 * s.frac).round();
+        c.fill_rrect(sx as f32, by as f32, sw2 as f32, sf(3.0), sf(1.5), WHITE, 0.15 * ae);
+        c.fill_rrect(sx as f32, by as f32, hw, sf(3.0), sf(1.5), if s.frac >= 0.5 { orange } else { 0xC9C9C9 }, ae);
+    }
 }
 
 fn tool_view(v: u8) {
@@ -2836,6 +3084,62 @@ fn anim_step(h: HWND) {
     }
 }
 
+/// Claude Code use: the current 5-hour window and the last seven days.
+#[allow(clippy::too_many_arguments)]
+fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32, dpi: u32) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let u = crate::usage::USAGE.lock().unwrap().clone();
+    let orange = 0xE8916A;
+    if !u.ready {
+        c.text(x, y, w, si(22), "Kullanım hesaplanıyor…", &f.title, WHITE, ae * 0.6, Align::Left);
+        return;
+    }
+    let half = (w - si(12)) / 2;
+    // left card: the 5-hour window
+    card(c, x, y, half, h, sf(10.0), ae);
+    let ix = x + si(12);
+    let iw = half - si(24);
+    c.text(ix, y + si(8), iw, si(16), "5 SAATLİK PENCERE", &f.label, WHITE, ae * 0.45, Align::Left);
+    match u.window_start {
+        Some(st) => {
+            let now = crate::usage::now_unix();
+            let left = (st + 5 * 3600 - now).max(0);
+            c.text(ix, y + si(26), iw, si(26), &format!("{} token", crate::usage::short(u.window_tokens)), &f.big_num, WHITE, ae, Align::Left);
+            c.text(ix, y + si(54), iw, si(16), &format!("{} mesaj", u.window_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
+            let k = ((now - st) as f32 / (5.0 * 3600.0)).clamp(0.0, 1.0);
+            let by = y + h - si(30);
+            c.fill_rrect(ix as f32, by as f32, iw as f32, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
+            c.fill_rrect(ix as f32, by as f32, iw as f32 * k, sf(5.0), sf(2.5), orange, ae);
+            c.text(ix, by + si(8), iw, si(16), &format!("{} sa {} dk sonra yenilenir", left / 3600, left % 3600 / 60), &f.small, WHITE, ae * 0.6, Align::Left);
+        }
+        None => {
+            c.text(ix, y + si(28), iw, si(22), "Açık pencere yok", &f.title, WHITE, ae * 0.85, Align::Left);
+            c.text(ix, y + si(50), iw, si(16), "İlk mesajla 5 saatlik pencere başlar", &f.small, WHITE, ae * 0.5, Align::Left);
+        }
+    }
+    // right card: seven days
+    let rx = x + half + si(12);
+    card(c, rx, y, half, h, sf(10.0), ae);
+    let jx = rx + si(12);
+    let jw = half - si(24);
+    c.text(jx, y + si(8), jw, si(16), "SON 7 GÜN", &f.label, WHITE, ae * 0.45, Align::Left);
+    c.text(jx, y + si(26), jw, si(26), &format!("{} token", crate::usage::short(u.week_tokens)), &f.big_num, WHITE, ae, Align::Left);
+    c.text(jx, y + si(54), jw, si(16), &format!("{} mesaj", u.week_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
+    let max = u.days.iter().copied().max().unwrap_or(0).max(1);
+    let (bt, bb) = (y + si(74), y + h - si(22));
+    let bw = jw / 7;
+    let (today, _) = extras::today();
+    for (i, d) in u.days.iter().enumerate() {
+        let bh = ((bb - bt) as f32 * (*d as f32 / max as f32)).max(sf(2.0));
+        let bx = jx + i as i32 * bw + si(3);
+        let col = if i == 6 { orange } else { WHITE };
+        c.fill_rrect(bx as f32, bb as f32 - bh, (bw - si(6)) as f32, bh, sf(2.0), col, if i == 6 { ae } else { 0.35 * ae });
+        let wd = extras::weekday(today - (6 - i as i64));
+        c.text(bx, bb + si(3), bw - si(6), si(14), ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pa"][wd as usize], &f.small, WHITE, ae * 0.45, Align::Center);
+    }
+}
+
 fn lp_point(lp: LPARAM) -> POINT {
     POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 }
 }
@@ -2980,6 +3284,38 @@ fn on_click(h: HWND, lp: LPARAM) {
             }
         }
         Some(Hit::Game(i)) => crate::games::launch(i),
+        Some(Hit::FbMatch(i)) => {
+            let m = crate::football::MATCHES.lock().unwrap().as_ref().and_then(|ms| ms.get(i).cloned());
+            if let Some(m) = m {
+                crate::football::open_match(m.league, &m.id);
+                UI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    u.fb_view = 1;
+                    u.list_scroll = 0;
+                });
+            }
+            render_island_frame();
+        }
+        Some(Hit::FbTeam(home)) => {
+            let d = crate::football::DETAIL.lock().unwrap().clone();
+            if let Some(Ok(d)) = d {
+                let (id, name) = if home { d.home } else { d.away };
+                crate::football::open_team(d.league, &id, &name);
+                UI.with(|u| u.borrow_mut().fb_view = 2);
+            }
+            render_island_frame();
+        }
+        Some(Hit::FbBack) => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.fb_view = if u.fb_view == 2 { 1 } else { 0 };
+                u.list_scroll = 0;
+                if u.fb_view == 0 {
+                    crate::football::close_match();
+                }
+            });
+            render_island_frame();
+        }
         Some(Hit::AiAct(i)) => {
             ai_action(i);
             render_island_frame();
@@ -3014,7 +3350,9 @@ fn on_click(h: HWND, lp: LPARAM) {
                 u.tab = tab;
                 u.list_scroll = 0;
                 u.tool_view = 0;
+                u.fb_view = 0;
             });
+            crate::football::close_match();
             render();
         }
         Some(Hit::Ask) => open_input(Purpose::Gemini),
@@ -3366,6 +3704,16 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let _ = KillTimer(Some(h), T_FLASH);
                 render_island_frame();
             }
+            T_GOAL => {
+                let done = crate::football::GOAL_FX.lock().unwrap().as_ref().is_none_or(|g| g.at.elapsed().as_secs_f32() >= crate::football::GOAL_FX_SECS);
+                if done {
+                    let _ = KillTimer(Some(h), T_GOAL);
+                    *crate::football::GOAL_FX.lock().unwrap() = None;
+                    render();
+                } else {
+                    render_island_frame();
+                }
+            }
             _ => {}
         },
         WM_MOUSEMOVE => {
@@ -3484,6 +3832,7 @@ pub fn run() {
         audio::spawn();
         crate::football::spawn();
         crate::taskbar::init();
+        crate::usage::spawn();
         extras::spawn_weather();
         extras::watch_clipboard(h);
         let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
@@ -3510,7 +3859,7 @@ pub fn run() {
                     "clipboard" => Tab::Clipboard,
                     "notes" => Tab::Notes,
                     "tools" | "tools2" | "mixer" | "games" | "ai" => Tab::Tools,
-                    "football" => Tab::Football,
+                    "football" | "match" | "team" => Tab::Football,
                     "devices" => Tab::Devices,
                     _ => Tab::Home,
                 };
@@ -3521,12 +3870,48 @@ pub fn run() {
                     "ai" => 3,
                     _ => 0,
                 };
+                u.fb_view = match p.as_str() {
+                    "match" => 1,
+                    "team" => 2,
+                    _ => 0,
+                };
             });
             match p.as_str() {
                 "mixer" => audio::WANT_MIX.store(true, Ordering::Relaxed),
                 "games" => crate::games::scan(),
+                // the first finished (else first) match of the list, and its home side
+                "match" | "team" => {
+                    let team = p == "team";
+                    std::thread::spawn(move || {
+                        use crate::football::*;
+                        let m = loop {
+                            if let Some(ms) = MATCHES.lock().unwrap().as_ref() {
+                                break ms.iter().find(|m| m.phase == Phase::Done).or(ms.first()).cloned();
+                            }
+                            std::thread::sleep(Duration::from_millis(300));
+                        };
+                        if let Some(m) = m {
+                            if team {
+                                open_team(m.league, &m.home_id, &m.home);
+                            } else {
+                                open_match(m.league, &m.id);
+                            }
+                        }
+                    });
+                }
                 _ => {}
             }
+        }
+        // TEPE_GOAL=1 plays the goal animation (testing)
+        if std::env::var("TEPE_GOAL").is_ok() {
+            *crate::football::GOAL_FX.lock().unwrap() = Some(crate::football::GoalFx {
+                home: "AEK".into(),
+                away: "GS".into(),
+                hs: 0,
+                aws: 1,
+                home_scored: false,
+                at: Instant::now() + Duration::from_secs(3),
+            });
         }
         // TEPE_ASK="..." sends one typed question at start (testing)
         if let Ok(q) = std::env::var("TEPE_ASK") {

@@ -22,6 +22,7 @@ mod sysmon;
 mod taskbar;
 mod tools;
 mod tray;
+mod usage;
 mod voice;
 
 fn main() {

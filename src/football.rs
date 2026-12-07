@@ -1,11 +1,13 @@
 //! Live football scores for the leagues and teams you follow, from ESPN's
 //! public scoreboard (no key). Goals, kick-offs and final whistles of your
-//! teams pop up as notifications.
+//! teams pop up as notifications, red cards and missed penalties too, and
+//! a goal plays a little animation on the island. A match opens into its
+//! events and statistics, a team into its results and fixtures.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use windows::core::w;
@@ -36,12 +38,81 @@ pub enum Phase {
     Done,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Goal,
+    OwnGoal,
+    PenGoal,
+    PenMiss,
+    Yellow,
+    Red,
+    Sub,
+    Other,
+}
+
+/// Something that happened in a match.
+#[derive(Clone, PartialEq)]
+pub struct Ev {
+    /// "67'"
+    pub min: String,
+    pub kind: Kind,
+    /// the home side's
+    pub home: bool,
+    pub player: String,
+}
+
+impl Kind {
+    pub fn goal(self) -> bool {
+        matches!(self, Kind::Goal | Kind::OwnGoal | Kind::PenGoal)
+    }
+}
+
+fn kind_of(text: &str, scoring: bool, red: bool) -> Kind {
+    let t = text.to_lowercase();
+    if red || t.contains("red card") {
+        Kind::Red
+    } else if t.contains("own goal") {
+        Kind::OwnGoal
+    } else if t.contains("penalty") && scoring {
+        Kind::PenGoal
+    } else if t.contains("penalty") && (t.contains("miss") || t.contains("saved")) {
+        Kind::PenMiss
+    } else if scoring || t.contains("goal") {
+        Kind::Goal
+    } else if t.contains("yellow") {
+        Kind::Yellow
+    } else if t.contains("substitution") {
+        Kind::Sub
+    } else {
+        Kind::Other
+    }
+}
+
+/// The goal animation on the island: who scored, the new score.
+#[derive(Clone)]
+pub struct GoalFx {
+    pub home: String,
+    pub away: String,
+    pub hs: i32,
+    pub aws: i32,
+    pub home_scored: bool,
+    pub at: Instant,
+}
+
+pub static GOAL_FX: Mutex<Option<GoalFx>> = Mutex::new(None);
+pub const GOAL_FX_SECS: f32 = 8.0;
+
 #[derive(Clone)]
 pub struct Match {
-    id: String,
+    pub id: String,
     pub league: usize,
     pub home: String,
     pub away: String,
+    /// short names for tight spots ("GAL")
+    pub home_abbr: String,
+    pub away_abbr: String,
+    pub home_id: String,
+    pub events: Vec<Ev>,
     pub hs: i32,
     pub aws: i32,
     pub phase: Phase,
@@ -150,6 +221,21 @@ fn fetch(league: usize, favs: &[String]) -> Option<Vec<Match>> {
             Phase::Pre => String::new(),
         };
         let (day, min) = parse_time(e["date"].as_str().unwrap_or(""));
+        let hid = h["team"]["id"].as_str().unwrap_or("").to_string();
+        let events = comp["details"]
+            .as_array()
+            .map(|ds| {
+                ds.iter()
+                    .map(|d| Ev {
+                        min: d["clock"]["displayValue"].as_str().unwrap_or("").to_string(),
+                        kind: kind_of(d["type"]["text"].as_str().unwrap_or(""), d["scoringPlay"].as_bool().unwrap_or(false), d["redCard"].as_bool().unwrap_or(false)),
+                        home: d["team"]["id"].as_str() == Some(hid.as_str()),
+                        player: d["athletesInvolved"][0]["displayName"].as_str().unwrap_or("").to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let abbr = |t: &Value| t["team"]["abbreviation"].as_str().map(str::to_string).unwrap_or_else(|| name(t).chars().take(3).collect::<String>().to_uppercase());
         let fav = [h, a].iter().any(|t| {
             is_fav(t["team"]["displayName"].as_str().unwrap_or(""), t["team"]["shortDisplayName"].as_str().unwrap_or(""), favs)
         });
@@ -158,6 +244,10 @@ fn fetch(league: usize, favs: &[String]) -> Option<Vec<Match>> {
             league,
             home: name(h),
             away: name(a),
+            home_abbr: abbr(h),
+            away_abbr: abbr(a),
+            home_id: hid,
+            events,
             hs: score(h),
             aws: score(a),
             phase,
@@ -175,9 +265,32 @@ fn announce(old: &HashMap<String, Match>, m: &Match, all_goals: bool) {
     let Some(o) = old.get(&m.id) else { return };
     let line = format!("{} {}-{} {}", m.home, m.hs, m.aws, m.away);
     let h = state::overlay();
-    if m.hs + m.aws > o.hs + o.aws && (m.fav || all_goals) {
-        let who = if m.hs > o.hs { &m.home } else { &m.away };
-        crate::tray::notify(h, &format!("⚽ GOL! {who}"), &format!("{line}   {}", m.clock));
+    let follow = m.fav || all_goals;
+    // cards and penalties that are new since the last look
+    for ev in m.events.iter().filter(|e| !o.events.contains(e)) {
+        let team = if ev.home { &m.home } else { &m.away };
+        let who = if ev.player.is_empty() { team.clone() } else { format!("{} ({team})", ev.player) };
+        match ev.kind {
+            Kind::Red if follow => crate::tray::notify(h, &format!("🟥 Kırmızı kart {}", ev.min), &format!("{who}\n{line}")),
+            Kind::PenMiss if follow => crate::tray::notify(h, &format!("Penaltı kaçtı {}", ev.min), &format!("{who}\n{line}")),
+            _ => {}
+        }
+    }
+    if m.hs + m.aws > o.hs + o.aws && follow {
+        let home_scored = m.hs > o.hs;
+        let who = if home_scored { &m.home } else { &m.away };
+        let scorer = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| e.player.clone()).unwrap_or_default();
+        let extra = if scorer.is_empty() { String::new() } else { format!("  ·  {scorer}") };
+        crate::tray::notify(h, &format!("⚽ GOL! {who}"), &format!("{line}   {}{extra}", m.clock));
+        *GOAL_FX.lock().unwrap() = Some(GoalFx {
+            home: m.home_abbr.clone(),
+            away: m.away_abbr.clone(),
+            hs: m.hs,
+            aws: m.aws,
+            home_scored,
+            at: Instant::now(),
+        });
+        state::post(state::WM_APP_UPDATE);
     } else if m.fav && o.phase == Phase::Pre && m.phase == Phase::Live {
         crate::tray::notify(h, "Maç başladı", &format!("{} - {}", m.home, m.away));
     } else if m.fav && o.phase == Phase::Live && m.phase == Phase::Done {
@@ -239,6 +352,215 @@ pub fn spawn() {
     });
 }
 
+// ---- one match, one team ------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Stat {
+    pub label: &'static str,
+    pub home: String,
+    pub away: String,
+    /// share of the home side, 0..1, for the bar
+    pub frac: f32,
+}
+
+#[derive(Clone)]
+pub struct Detail {
+    pub league: usize,
+    pub home: (String, String),
+    pub away: (String, String),
+    pub hs: i32,
+    pub aws: i32,
+    pub phase: Phase,
+    pub clock: String,
+    pub events: Vec<Ev>,
+    pub stats: Vec<Stat>,
+}
+
+#[derive(Clone)]
+pub struct Game {
+    pub day: i64,
+    pub min: i32,
+    pub opp: String,
+    pub at_home: bool,
+    /// goals for and against, when played
+    pub score: Option<(i32, i32)>,
+}
+
+#[derive(Clone)]
+pub struct Team {
+    pub league: usize,
+    pub name: String,
+    pub results: Vec<Game>,
+    pub fixtures: Vec<Game>,
+}
+
+/// None while loading; Some(Err) when it failed.
+pub static DETAIL: Mutex<Option<Result<Detail, String>>> = Mutex::new(None);
+pub static TEAM: Mutex<Option<Result<Team, String>>> = Mutex::new(None);
+/// the match the island is showing, kept fresh while it is live
+static WATCH: Mutex<Option<(usize, String)>> = Mutex::new(None);
+
+fn get(path: &str) -> Result<Value, String> {
+    let (status, body) = crate::http::request("GET", "site.api.espn.com", path, "", &[]).map_err(|_| "Bağlantı yok".to_string())?;
+    if status != 200 {
+        return Err(format!("ESPN hatası ({status})"));
+    }
+    serde_json::from_str(&body).map_err(|_| "Veri okunamadı".to_string())
+}
+
+const STATS: [(&str, &str); 8] = [
+    ("possessionPct", "Topa sahip olma"),
+    ("totalShots", "Şut"),
+    ("shotsOnTarget", "İsabetli şut"),
+    ("wonCorners", "Korner"),
+    ("foulsCommitted", "Faul"),
+    ("offsides", "Ofsayt"),
+    ("yellowCards", "Sarı kart"),
+    ("saves", "Kurtarış"),
+];
+
+fn fetch_detail(league: usize, id: &str) -> Result<Detail, String> {
+    let v = get(&format!("/apis/site/v2/sports/soccer/{}/summary?event={id}", LEAGUES[league].0))?;
+    let comp = &v["header"]["competitions"][0];
+    let teams = comp["competitors"].as_array().ok_or("Maç bulunamadı")?;
+    let side = |w: &str| teams.iter().find(|t| t["homeAway"] == w);
+    let (h, a) = (side("home").ok_or("Maç bulunamadı")?, side("away").ok_or("Maç bulunamadı")?);
+    let nm = |t: &Value| {
+        (
+            t["team"]["id"].as_str().unwrap_or("").to_string(),
+            t["team"]["shortDisplayName"].as_str().or(t["team"]["displayName"].as_str()).unwrap_or("?").to_string(),
+        )
+    };
+    let sc = |t: &Value| t["score"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let st = &comp["status"]["type"];
+    let phase = match st["state"].as_str() {
+        Some("in") => Phase::Live,
+        Some("post") => Phase::Done,
+        _ => Phase::Pre,
+    };
+    let clock = match phase {
+        Phase::Live if st["shortDetail"] == "HT" => "Devre arası".to_string(),
+        Phase::Live => comp["status"]["displayClock"].as_str().unwrap_or("").to_string(),
+        Phase::Done => "Maç sonu".to_string(),
+        Phase::Pre => {
+            let (day, min) = parse_time(comp["date"].as_str().unwrap_or(""));
+            let (_, mo, d) = extras::civil_from_days(day);
+            format!("{d:02}.{mo:02} · {:02}:{:02}", min / 60, min % 60)
+        }
+    };
+    let hid = nm(h).0;
+    let events = v["keyEvents"]
+        .as_array()
+        .map(|es| {
+            es.iter()
+                .map(|e| Ev {
+                    min: e["clock"]["displayValue"].as_str().unwrap_or("").to_string(),
+                    kind: kind_of(e["type"]["text"].as_str().unwrap_or(""), e["scoringPlay"].as_bool().unwrap_or(false), false),
+                    home: e["team"]["id"].as_str() == Some(hid.as_str()),
+                    player: e["participants"][0]["athlete"]["displayName"].as_str().unwrap_or("").to_string(),
+                })
+                .filter(|e| e.kind != Kind::Other)
+                .collect()
+        })
+        .unwrap_or_default();
+    // statistics: the box score lists the two teams in its own order
+    let mut stats = Vec::new();
+    if let Some(bt) = v["boxscore"]["teams"].as_array() {
+        let of = |tid: &str, key: &str| -> Option<String> {
+            bt.iter().find(|t| t["team"]["id"].as_str() == Some(tid))?["statistics"]
+                .as_array()?
+                .iter()
+                .find(|s| s["name"] == key)?["displayValue"]
+                .as_str()
+                .map(str::to_string)
+        };
+        let aid = nm(a).0;
+        for (key, label) in STATS {
+            let (Some(hv), Some(av)) = (of(&hid, key), of(&aid, key)) else { continue };
+            let (x, y) = (hv.parse::<f32>().unwrap_or(0.0), av.parse::<f32>().unwrap_or(0.0));
+            let pct = key == "possessionPct";
+            stats.push(Stat {
+                label,
+                home: if pct { format!("%{}", x.round()) } else { hv },
+                away: if pct { format!("%{}", y.round()) } else { av },
+                frac: if x + y > 0.0 { x / (x + y) } else { 0.5 },
+            });
+        }
+    }
+    Ok(Detail { league, home: nm(h), away: nm(a), hs: sc(h), aws: sc(a), phase, clock, events, stats })
+}
+
+/// Opens a match: loads it now and keeps it fresh every 30 s while it is live.
+pub fn open_match(league: usize, id: &str) {
+    *DETAIL.lock().unwrap() = None;
+    *WATCH.lock().unwrap() = Some((league, id.to_string()));
+    let id = id.to_string();
+    std::thread::spawn(move || loop {
+        let r = fetch_detail(league, &id);
+        let live = matches!(&r, Ok(d) if d.phase == Phase::Live);
+        if WATCH.lock().unwrap().as_ref() != Some(&(league, id.clone())) {
+            return;
+        }
+        *DETAIL.lock().unwrap() = Some(r);
+        state::post(state::WM_APP_UPDATE);
+        if !live {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(30));
+        if WATCH.lock().unwrap().as_ref() != Some(&(league, id.clone())) {
+            return;
+        }
+    });
+}
+
+pub fn close_match() {
+    *WATCH.lock().unwrap() = None;
+}
+
+fn games(v: &Value, tid: &str) -> Vec<Game> {
+    let mut out = Vec::new();
+    for e in v["events"].as_array().into_iter().flatten() {
+        let comp = &e["competitions"][0];
+        let Some(cs) = comp["competitors"].as_array() else { continue };
+        let (Some(me), Some(opp)) = (cs.iter().find(|c| c["team"]["id"].as_str() == Some(tid)), cs.iter().find(|c| c["team"]["id"].as_str() != Some(tid))) else {
+            continue;
+        };
+        let (day, min) = parse_time(e["date"].as_str().unwrap_or(""));
+        let done = comp["status"]["type"]["state"] == "post";
+        let goals = |c: &Value| c["score"]["displayValue"].as_str().or(c["score"].as_str()).and_then(|s| s.parse().ok());
+        let score = if done { goals(me).zip(goals(opp)) } else { None };
+        out.push(Game {
+            day,
+            min,
+            opp: opp["team"]["shortDisplayName"].as_str().or(opp["team"]["displayName"].as_str()).unwrap_or("?").to_string(),
+            at_home: me["homeAway"] == "home",
+            score,
+        });
+    }
+    out
+}
+
+/// Opens a team: its latest results and next matches in that competition.
+pub fn open_team(league: usize, tid: &str, name: &str) {
+    *TEAM.lock().unwrap() = None;
+    let (tid, name) = (tid.to_string(), name.to_string());
+    std::thread::spawn(move || {
+        let base = format!("/apis/site/v2/sports/soccer/{}/teams/{tid}/schedule", LEAGUES[league].0);
+        let r = (|| {
+            let mut results = games(&get(&base)?, &tid);
+            results.retain(|g| g.score.is_some());
+            results.sort_by_key(|g| -(g.day * 1440 + g.min as i64));
+            results.truncate(5);
+            let mut fixtures = games(&get(&format!("{base}?fixture=true"))?, &tid);
+            fixtures.sort_by_key(|g| g.day * 1440 + g.min as i64);
+            fixtures.truncate(5);
+            Ok(Team { league, name: name.clone(), results, fixtures })
+        })();
+        *TEAM.lock().unwrap() = Some(r);
+        state::post(state::WM_APP_UPDATE);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +570,12 @@ mod tests {
         assert!(is_fav("Besiktas", "Besiktas", &f));
         assert!(is_fav("Galatasaray SK", "Galatasaray", &f));
         assert!(!is_fav("Fenerbahce", "Fenerbahce", &f));
+    }
+    #[test]
+    fn kinds() {
+        assert!(kind_of("Goal", true, false) == Kind::Goal);
+        assert!(kind_of("Penalty - Scored", true, false) == Kind::PenGoal);
+        assert!(kind_of("Red Card", false, true) == Kind::Red);
+        assert!(kind_of("Yellow Card", false, false) == Kind::Yellow);
     }
 }

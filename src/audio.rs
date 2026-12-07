@@ -39,8 +39,6 @@ pub struct AppVol {
 pub static MIXER: Mutex<Vec<AppVol>> = Mutex::new(Vec::new());
 /// The mixer is open: list every app's sessions too.
 pub static WANT_MIX: AtomicBool = AtomicBool::new(false);
-/// Tepe's taskbar shows the speaker icon: keep the level fresh.
-pub static WANT_BAR: AtomicBool = AtomicBool::new(false);
 
 enum Op {
     Master(f32),
@@ -50,6 +48,7 @@ enum Op {
     Refresh,
     Session(String, f32),
     SessionMute(String),
+    SessionNudge(String, f32),
 }
 
 static TX: OnceLock<Mutex<Sender<Op>>> = OnceLock::new();
@@ -79,6 +78,10 @@ pub fn refresh() {
 /// Volume of one app in the mixer, by its exe name.
 pub fn set_session(stem: &str, v: f32) {
     send(Op::Session(stem.to_string(), v));
+}
+/// Scroll on an app in Tepe's taskbar: its volume up or down.
+pub fn nudge_session(stem: &str, d: f32) {
+    send(Op::SessionNudge(stem.to_string(), d));
 }
 pub fn toggle_session_mute(stem: &str) {
     send(Op::SessionMute(stem.to_string()));
@@ -118,7 +121,7 @@ pub fn spawn() {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let mix = WANT_MIX.load(Ordering::Relaxed);
-            if op.is_none() && (!(WANT.load(Ordering::Relaxed) || mix || WANT_BAR.load(Ordering::Relaxed)) || state::paused()) {
+            if op.is_none() && (!(WANT.load(Ordering::Relaxed) || mix) || state::paused()) {
                 continue;
             }
             let Some(dev) = device() else { continue };
@@ -158,6 +161,13 @@ pub fn spawn() {
                     for (s, _) in sessions(&dev).into_iter().filter(|(_, n)| *n == stem) {
                         let _ = s.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null());
                         let _ = s.SetMute(false, std::ptr::null());
+                    }
+                }
+                Some(Op::SessionNudge(stem, d)) => {
+                    let all: Vec<_> = sessions(&dev).into_iter().filter(|(_, n)| *n == stem).collect();
+                    let cur = all.first().and_then(|(s, _)| s.GetMasterVolume().ok()).unwrap_or(1.0);
+                    for (s, _) in all {
+                        let _ = s.SetMasterVolume((cur + d).clamp(0.0, 1.0), std::ptr::null());
                     }
                 }
                 Some(Op::SessionMute(stem)) => {

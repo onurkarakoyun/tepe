@@ -18,12 +18,12 @@ Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalış
   - Başlıkta tarih, hava durumu, **bilgisayarın sesi** (sürüklenebilir) ve saat.
   - **Genel**, **Müzik** (kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler), **Claude**, **Nova** (Gemini sohbeti), **Sayaç**, **Takvim** (aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri), **Pano** (yazı ve resim geçmişi, tek tek silme), **Notlar**, **Araçlar**, **Sistem**, **Cihazlar**.
 - **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`. İkinci sayfada: ekran kaydı (Game Bar), ping, çeviri ve AI işlemleri (özetle, düzelt, resmîleştir, kısalt, açıkla; sonuç panoya), uygulama bazlı ses karıştırıcı, Steam ve Epic oyun kütüphanesi, günlük AI kullanımı, AI sohbet.
-- **Futbol:** seçilen liglerin ve favori takımların canlı skorları; gol, başlama ve maç sonu bildirimleri (ESPN, anahtar gerekmez).
+- **Futbol:** seçilen liglerin ve favori takımların canlı skorları (ESPN, anahtar gerekmez). Maça tıklayınca goller, kartlar ve istatistikler (30 sn'de bir yenilenir); takım adına tıklayınca son maçlar ve fikstür. Gol olunca ada küçükken bile açılır: zıplayan top, sonra AEK 0-1 GS (atan taraf kalın). Kırmızı kart ve kaçan penaltı da bildirilir.
 - **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
 - **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri.
-- **Tepe görev çubuğu (isteğe bağlı):** Windows'unkinin yerine geçer. Solda müzik ve piller, ortada Başlat, arama, sabitlenmiş ve açık uygulamalar (etkin olan turuncu çerçeveli), sağda ağ, ses, pil ve saat. Windows'un çubuğu yalnızca gizlenir; ayar kapanınca, Tepe kapanınca ya da çökerse geri gelir. `^` düğmesi Windows'un gizli simgeler panelini açar; panel kapanınca Tepe'nin çubuğu geri gelir.
+- **Tepe görev çubuğu (isteğe bağlı):** Windows'un çubuğunun üstüne oturur ama sağdaki sistem tepsisini (gizli simgeler, ağ, ses, saat) Windows'a bırakır. Solda müzik ve piller, ortada Başlat, arama, sabitlenmiş ve açık uygulamalar (etkin olan turuncu çerçeveli; tekerlekle uygulamanın sesi). Tam ekran uygulamada çekilir.
 - **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
-- **Claude Code durumu:** hook'lar üzerinden.
+- **Claude Code durumu:** hook'lar üzerinden. Oturum yokken Claude sekmesi kullanımı gösterir: 5 saatlik pencerede harcanan token ve sıfırlanmaya kalan süre, son 7 günün günlük dağılımı (~/.claude/projects kayıtlarından hesaplanır; planın kesin limiti bilinmez).
 - **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
 - **Özelleştirme:** hangi ekranda, vurgu rengi, ada boyutu, göz animasyonları, pano resim belleği.
 
@@ -54,6 +54,9 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 | `media.rs` / `lyrics.rs` | Çalan şarkı (Windows medya oturumu) ve lrclib.net sözleri |
 | `audio.rs` | Bilgisayar ve şarkı uygulamasının ses seviyesi |
 | `extras.rs` | Sayaç, pano geçmişi, notlar, takvim (iCal), hava durumu |
+| `taskbar.rs` | Tepe görev çubuğu |
+| `usage.rs` | Claude Code kullanımı (yerel kayıtlardan) |
+| `football.rs` | Skorlar, maç ayrıntısı, takım sayfası, gol efekti |
 | `tools.rs` | Araçlar sekmesi (uyanık tut, renk, hesap makinesi, kronometre, ses kaydı) |
 | `gemini.rs` / `voice.rs` / `input.rs` | Nova: Gemini, ses tanıma ve okuma, yazı kutusu |
 | `battery.rs` / `hid.rs` | Kablosuz cihaz pilleri (HID ve Bluetooth) |
@@ -64,7 +67,8 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 
 ### Hata ayıklama
 
-- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|tools2|mixer|games|ai|football|system|devices`: ada o sekmede açık başlar.
+- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|tools2|mixer|games|ai|football|match|team|system|devices`: ada o sekmede açık başlar (`match`/`team`: listedeki ilk biten maç ve ev sahibi takım).
+- `TEPE_GOAL=1`: 3 sn sonra gol efektini oynatır.
 - `TEPE_SETTINGS_PAGE=0..6`: ayarlar o sayfada açılır.
 - `TEPE_ASK="soru"`: açılışta Nova'ya soru gönderir.
 - `TEPE_GESTURE=0..10`: göz animasyonlarından birini tekrarlar.

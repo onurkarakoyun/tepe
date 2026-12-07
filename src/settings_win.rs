@@ -56,6 +56,8 @@ enum Act {
 thread_local! {
     static WIN: RefCell<Option<(HWND, Vec<(RECT, Act)>)>> = const { RefCell::new(None) };
     static PAGE: Cell<usize> = const { Cell::new(0) };
+    /// how far the page is scrolled down, and how far it can go (px)
+    static SCROLL: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
 }
 
 const BG: u32 = 0x202020;
@@ -371,11 +373,12 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         p.hits.push((RECT { left: nx, top: ny, right: nx + nw, bottom: ny + nh }, Act::Page(i)));
         ny += nh + s(4);
     }
-    p.c.text(s(24), ch - s(34), side - s(40), s(18), "Sürüm 0.2", &p.f_sub, WHITE, 0.35, Align::Left);
+    p.c.text(s(24), ch - s(34), side - s(40), s(18), concat!("Sürüm ", env!("CARGO_PKG_VERSION")), &p.f_sub, WHITE, 0.35, Align::Left);
 
     // ---- page
     let (_, title, sub) = PAGES[page];
-    let mut y = s(24);
+    let scroll = SCROLL.with(|c| c.get().0);
+    let mut y = s(24) - scroll;
     p.c.text(p.x0, y, p.w, s(36), title, &p.f_h1, WHITE, 1.0, Align::Left);
     y += s(38);
     p.c.text(p.x0, y, p.w, s(18), sub, &p.f_sub, WHITE, 0.55, Align::Left);
@@ -586,6 +589,19 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
 
     let bw = s(120);
     let (bx, by) = (cw - s(28) - bw, ch - s(24) - s(34));
+    // long pages scroll; the bottom row with the button stays put
+    let foot = by - s(12);
+    let max = (y + scroll + s(12) - foot).max(0);
+    SCROLL.with(|c| c.set((scroll.min(max), max)));
+    p.c.fill_rrect(side as f32, foot as f32, (cw - side) as f32, (ch - foot) as f32, 0.0, BG, 1.0);
+    p.hits.retain(|(r, _)| r.left < side || (r.top >= 0 && r.bottom <= foot));
+    if max > 0 {
+        // a thin scroll indicator
+        let track = foot - s(24);
+        let th = (track * track / (track + max)).max(s(30));
+        let ty = s(12) + (track - th) * scroll.min(max) / max;
+        p.c.fill_rrect((cw - s(8)) as f32, ty as f32, p.sf(3.0), th as f32, p.sf(1.5), WHITE, 0.25);
+    }
     p.button(bx, by, bw, s(34), "Tamam", true, Act::Close);
     p.hits
 }
@@ -595,6 +611,7 @@ fn apply(h: HWND, a: Act) {
     match a {
         Act::Page(i) => {
             PAGE.with(|p| p.set(i));
+            SCROLL.with(|c| c.set((0, 0)));
             refresh();
             return;
         }
@@ -771,6 +788,20 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEWHEEL => {
+            let d = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+            let step = 70 * GetDpiForWindow(h) as i32 / 96;
+            let changed = SCROLL.with(|c| {
+                let (s, max) = c.get();
+                let n = (s - d.signum() * step).clamp(0, max);
+                c.set((n, max));
+                n != s
+            });
+            if changed {
+                let _ = InvalidateRect(Some(h), None, false);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             if let Some(a) = hit(lp) {
                 apply(h, a);

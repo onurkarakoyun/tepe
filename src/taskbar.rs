@@ -19,12 +19,9 @@ use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, MIB_IF_ROW2};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, WIN32_FIND_DATAW};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -46,9 +43,6 @@ const ORANGE: u32 = 0xFF9A3C;
 const WHITE: u32 = 0xFFFFFF;
 const T_TICK: usize = 1;
 const T_SOON: usize = 2;
-/// steps of opening Windows' hidden icons: Win+B, then Enter
-const T_PEEK_B: usize = 3;
-const T_PEEK_ENTER: usize = 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 #[derive(Clone, Copy, PartialEq, Hash)]
@@ -56,10 +50,6 @@ enum BHit {
     Start,
     Search,
     App(usize),
-    Peek,
-    Quick,
-    Clock,
-    Desktop,
 }
 
 struct App {
@@ -85,17 +75,14 @@ struct Bar {
     hits: Vec<(RECT, BHit)>,
     hover: Option<BHit>,
     active: Option<String>,
-    peek_until: Option<Instant>,
     sig: u64,
-    net: (bool, bool),
-    net_at: Option<Instant>,
+    /// last frame's (area, taskbar, dpi, color), to redraw on hover
+    last: Option<(RECT, RECT, u32, u32)>,
     fonts: Option<(u32, Fonts)>,
 }
 
 struct Fonts {
     icon: Font,
-    clock: Font,
-    small: Font,
 }
 
 thread_local! {
@@ -110,10 +97,8 @@ thread_local! {
         hits: Vec::new(),
         hover: None,
         active: None,
-        peek_until: None,
         sig: 0,
-        net: (true, true),
-        net_at: None,
+        last: None,
         fonts: None,
     });
 }
@@ -176,15 +161,24 @@ pub fn restack() {
         return;
     }
     unsafe {
+        // Windows' taskbar comes forward when it is used: stay above it
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         let strip = state::overlay();
-        let after = if IsWindowVisible(strip).as_bool() { strip } else { HWND_TOPMOST };
-        let _ = SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        if IsWindowVisible(strip).as_bool() {
+            let _ = SetWindowPos(strip, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(h, Some(strip), 0, 0, 0, 0, flags);
+        } else {
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
     }
 }
 
 unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if (ev == EVENT_OBJECT_DESTROY || ev == EVENT_OBJECT_SHOW || ev == EVENT_OBJECT_HIDE) && (obj != OBJID_WINDOW.0 || child != 0 || h.is_invalid()) {
         return;
+    }
+    if ev == EVENT_SYSTEM_FOREGROUND {
+        restack();
     }
     let bar = BAR.with(|b| if b.borrow().on { Some(b.borrow().hwnd) } else { None });
     if let Some(bh) = bar {
@@ -235,24 +229,6 @@ fn stem(path: &str) -> &str {
     f.strip_suffix(".exe").unwrap_or(f)
 }
 
-/// The Start menu, search or another piece of the shell is up.
-fn shell_popup() -> bool {
-    let fg = unsafe { GetForegroundWindow() };
-    exe_of(fg).is_some_and(|e| {
-        let s = stem(&e);
-        matches!(s, "startmenuexperiencehost" | "searchhost" | "shellexperiencehost" | "shellhost" | "searchapp")
-    })
-}
-
-/// Windows' hidden icons panel is showing.
-fn overflow_open() -> bool {
-    unsafe {
-        [w!("TopLevelWindowForOverflowXamlIsland"), w!("NotifyIconOverflowWindow")]
-            .into_iter()
-            .any(|c| FindWindowW(c, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool()))
-    }
-}
-
 /// A full-screen window (game, video) covers the screen.
 fn fullscreen(mon: &RECT) -> bool {
     unsafe {
@@ -280,7 +256,6 @@ pub fn tick() {
     }
     if !want {
         if on {
-            crate::audio::WANT_BAR.store(false, Ordering::Relaxed);
             BAR.with(|b| b.borrow_mut().on = false);
             restore_shell();
             unsafe {
@@ -291,41 +266,58 @@ pub fn tick() {
         return;
     }
     let Some((tb, mon, dpi)) = crate::overlay::bar_env() else { return };
-    crate::audio::WANT_BAR.store(true, Ordering::Relaxed);
     if !on {
         BAR.with(|b| b.borrow_mut().on = true);
         state::post(state::WM_APP_UPDATE);
     }
-    // the hidden icons are open on Windows' taskbar: keep it up until they close
-    let peek = BAR.with(|b| {
-        let mut b = b.borrow_mut();
-        let Some(until) = b.peek_until else { return false };
-        let started = until - Duration::from_secs(60);
-        let done = Instant::now() >= until || (started.elapsed() > Duration::from_secs(2) && !overflow_open());
-        if done {
-            b.peek_until = None;
-        }
-        !done
-    });
-    if let Some(tray) = shell_tray(&mon) {
+    // an older version hid Windows' taskbar: bring it back, its tray is used now
+    restore_shell();
+    let tray = shell_tray(&mon);
+    if let Some(t) = tray {
         unsafe {
-            if peek {
-                let _ = ShowWindow(tray, SW_SHOWNA);
-            } else if IsWindowVisible(tray).as_bool() && !shell_popup() {
-                let _ = ShowWindow(tray, SW_HIDE);
-                HIDDEN_TRAY.store(tray.0 as isize, Ordering::Relaxed);
+            if !IsWindowVisible(t).as_bool() {
+                let _ = ShowWindow(t, SW_SHOWNA);
             }
         }
     }
-    if peek || fullscreen(&mon) {
+    if fullscreen(&mon) {
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
         }
         BAR.with(|b| b.borrow_mut().sig = 0);
         return;
     }
+    // the bar covers Windows' taskbar up to its tray (hidden icons, network,
+    // sound, clock), which stays Windows' own
+    let mut area = tb;
+    area.right = tray.and_then(tray_left).unwrap_or(tb.right - (300 * dpi as i32 / 96)) - (4 * dpi as i32 / 96);
+    let bg = taskbar_color(&tb);
     scan();
-    render(&tb, dpi, false);
+    render(&area, &tb, dpi, bg, false);
+    restack();
+}
+
+/// Left edge of Windows' notification area on this taskbar.
+fn tray_left(tray: HWND) -> Option<i32> {
+    unsafe {
+        let n = FindWindowExW(Some(tray), None, w!("TrayNotifyWnd"), PCWSTR::null()).ok()?;
+        let mut r = RECT::default();
+        GetWindowRect(n, &mut r).ok()?;
+        (r.right > r.left).then_some(r.left)
+    }
+}
+
+/// The taskbar's own color, read from its far right corner, so the bar matches it.
+fn taskbar_color(tb: &RECT) -> u32 {
+    unsafe {
+        let dc = GetDC(None);
+        let c = GetPixel(dc, tb.right - 3, tb.bottom - 3).0;
+        ReleaseDC(None, dc);
+        if c == 0xFFFF_FFFF {
+            return if state::light_taskbar() { 0xEEEEEE } else { 0x1C1C1C };
+        }
+        ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+    }
 }
 
 // ---- apps -----------------------------------------------------------------------------
@@ -603,67 +595,40 @@ fn icon_cover(h: HICON) -> Option<Cover> {
 
 // ---- drawing ------------------------------------------------------------------------------
 
-fn net_state() -> (bool, bool) {
-    unsafe {
-        let mut idx = 0u32;
-        if GetBestInterface(0x0808_0808, &mut idx) != 0 {
-            return (false, false);
-        }
-        let mut row = MIB_IF_ROW2 { InterfaceIndex: idx, ..Default::default() };
-        if GetIfEntry2(&mut row).is_err() {
-            return (true, false);
-        }
-        (true, row.Type == 71)
-    }
-}
-
-/// (percent, charging) when the PC has a battery.
-fn battery() -> Option<(u8, bool)> {
-    let mut s = SYSTEM_POWER_STATUS::default();
-    unsafe { GetSystemPowerStatus(&mut s).ok()? };
-    (s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100).then_some((s.BatteryLifePercent, s.ACLineStatus == 1))
-}
-
-fn render(tb: &RECT, dpi: u32, force: bool) {
+/// Draws the bar into `area` (the part of Windows' taskbar it covers); `tb`
+/// is the whole taskbar, so the apps sit in the middle of the screen.
+fn render(area: &RECT, tb: &RECT, dpi: u32, bg: u32, force: bool) {
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
-    let (w, h) = (tb.right - tb.left, tb.bottom - tb.top);
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
     if w <= 0 || h <= 0 {
         return;
     }
-    let need_net = BAR.with(|b| b.borrow().net_at.is_none_or(|t| t.elapsed() > Duration::from_secs(10)));
-    if need_net {
-        let n = net_state();
-        BAR.with(|b| {
-            let mut b = b.borrow_mut();
-            b.net = n;
-            b.net_at = Some(Instant::now());
-        });
-    }
-    let lv = *crate::audio::LEVELS.lock().unwrap();
-    let batt = battery();
-    let t = unsafe { GetLocalTime() };
     let strip_w = STRIP_W.load(Ordering::Relaxed);
+    // light or dark taskbar: icons and outlines follow it
+    let lum = ((bg >> 16) & 255) * 3 + ((bg >> 8) & 255) * 6 + (bg & 255);
+    let light = lum > 1280;
+    let fg = if light { 0x1A1A1A } else { WHITE };
 
     // nothing changed since the last frame: keep it
     let sig = BAR.with(|b| {
         let b = b.borrow();
         let mut hs = DefaultHasher::new();
-        (w, h, dpi, strip_w, t.wMinute, t.wDay, b.net, lv.muted, (lv.master * 4.0) as i32, batt, &b.active).hash(&mut hs);
+        (w, h, tb.right - tb.left, dpi, strip_w, bg, &b.active).hash(&mut hs);
         for a in &b.apps {
             (&a.key, a.wins.len(), a.icon.is_some()).hash(&mut hs);
         }
         b.hover.hash(&mut hs);
         hs.finish()
     });
+    BAR.with(|b| b.borrow_mut().last = Some((*area, *tb, dpi, bg)));
     if !force && BAR.with(|b| b.borrow().sig) == sig {
         return;
     }
 
     let fonts_ok = BAR.with(|b| b.borrow().fonts.as_ref().is_some_and(|(d, _)| *d == dpi));
     if !fonts_ok {
-        let text = w!("Segoe UI Variable Text");
-        let f = Fonts { icon: Font::new(si(16), 400, w!("Segoe Fluent Icons")), clock: Font::new(si(12), 400, text), small: Font::new(si(11), 400, text) };
+        let f = Fonts { icon: Font::new(si(16), 400, w!("Segoe Fluent Icons")) };
         BAR.with(|b| b.borrow_mut().fonts = Some((dpi, f)));
     }
     let Some(mut c) = Canvas::new(w, h) else { return };
@@ -673,28 +638,26 @@ fn render(tb: &RECT, dpi: u32, force: bool) {
         let f = &b.fonts.as_ref().unwrap().1;
         let pad = si(5);
         let ph = h - pad * 2;
-        let pr = sf(12.0);
+        let pr = sf(10.0);
         let pill = |c: &mut Canvas, x: i32, pw: i32| {
-            c.shadow(x as f32, pad as f32 + sf(1.0), pw as f32, ph as f32, pr, sf(6.0), 0.35);
-            c.fill_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, 0x1C1C1E, 0.94);
-            c.stroke_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, sf(1.0), WHITE, 0.07);
+            c.fill_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, fg, if light { 0.05 } else { 0.06 });
+            c.stroke_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, sf(1.0), fg, 0.08);
         };
         let hov = |k: BHit| b.hover == Some(k);
 
-        // a solid bar: nothing behind it shows through
-        c.fill_rrect(0.0, 0.0, w as f32, h as f32, 0.0, 0x0E0E10, 1.0);
-        c.fill_rrect(0.0, 0.0, w as f32, sf(1.0), 0.0, WHITE, 0.06);
+        // the taskbar's own color: one piece with Windows' tray next to it
+        c.fill_rrect(0.0, 0.0, w as f32, h as f32, 0.0, bg, 1.0);
         // left: the strip (music, batteries) draws itself on top of this
         if strip_w > 0 {
             pill(&mut c, si(6), strip_w + si(10));
         }
 
-        // middle: Start, search and the apps
+        // middle of the screen: Start, search and the apps
         let cell = ph - si(4);
         let n = 2 + b.apps.len() as i32;
         let cw = n * cell + si(8);
-        let cx = (w - cw) / 2;
-        pill(&mut c, cx, cw);
+        let mut cx = (tb.right - tb.left - cw) / 2 - (area.left - tb.left);
+        cx = cx.min(w - cw - si(6)).max(si(6) + if strip_w > 0 { strip_w + si(16) } else { 0 });
         let cy = pad + si(2);
         let isz = (cell as f32 * 0.6) as i32;
         for i in 0..n {
@@ -706,11 +669,12 @@ fn render(tb: &RECT, dpi: u32, force: bool) {
             };
             let app = if let BHit::App(j) = k { b.apps.get(j) } else { None };
             let active = app.is_some_and(|a| b.active.as_ref() == Some(&a.key));
+            let (bx, bw) = (x as f32 + sf(2.0), (cell - si(4)) as f32);
             if active {
-                c.fill_rrect(x as f32 + sf(2.0), cy as f32, (cell - si(4)) as f32, cell as f32, sf(9.0), ORANGE, 0.16);
-                c.stroke_rrect(x as f32 + sf(2.0), cy as f32, (cell - si(4)) as f32, cell as f32, sf(9.0), sf(1.6), ORANGE, 0.95);
+                c.fill_rrect(bx, cy as f32, bw, cell as f32, sf(8.0), ORANGE, 0.16);
+                c.stroke_rrect(bx, cy as f32, bw, cell as f32, sf(8.0), sf(1.6), ORANGE, 0.95);
             } else if hov(k) {
-                c.fill_rrect(x as f32 + sf(2.0), cy as f32, (cell - si(4)) as f32, cell as f32, sf(9.0), WHITE, 0.09);
+                c.fill_rrect(bx, cy as f32, bw, cell as f32, sf(8.0), fg, 0.09);
             }
             let ix = x + (cell - isz) / 2;
             let iy = cy + (cell - isz) / 2;
@@ -723,85 +687,28 @@ fn render(tb: &RECT, dpi: u32, force: bool) {
                         c.fill_rrect(ix as f32 + dx * (q + gap), iy as f32 + dy * (q + gap), q, q, sf(1.5), 0x4CC2FF, 1.0);
                     }
                 }
-                BHit::Search => c.text(x, cy, cell, cell, "\u{E721}", &f.icon, WHITE, 0.9, Align::Center),
+                BHit::Search => c.text(x, cy, cell, cell, "\u{E721}", &f.icon, fg, 0.9, Align::Center),
                 _ => {
                     let a = app.unwrap();
                     match &a.icon {
                         Some(ic) => c.image(ic, ix as f32, iy as f32, isz as f32, 0.0, 1.0),
-                        None => c.text(x, cy, cell, cell, "\u{E737}", &f.icon, WHITE, 0.8, Align::Center),
+                        None => c.text(x, cy, cell, cell, "\u{E737}", &f.icon, fg, 0.8, Align::Center),
                     }
                     if !a.wins.is_empty() && !active {
                         let dw = if a.wins.len() > 1 { sf(10.0) } else { sf(5.0) };
-                        c.fill_rrect(x as f32 + (cell as f32 - dw) / 2.0, (cy + cell) as f32 - sf(4.0), dw, sf(3.0), sf(1.5), WHITE, 0.55);
+                        c.fill_rrect(x as f32 + (cell as f32 - dw) / 2.0, (cy + cell) as f32 - sf(4.0), dw, sf(3.0), sf(1.5), fg, 0.55);
                     }
                 }
             }
             hits.push((RECT { left: x, top: 0, right: x + cell, bottom: h }, k));
         }
-
-        // right: hidden icons, network, sound, battery, clock
-        let clock_w = si(78);
-        let qw = si(30);
-        let batt_w = if batt.is_some() { si(52) } else { 0 };
-        let rw = si(6) + qw + qw + qw + batt_w + clock_w + si(4);
-        let rx = w - si(12) - rw;
-        pill(&mut c, rx, rw);
-        let mut x = rx + si(6);
-        let ry = pad;
-        let chevron_hot = hov(BHit::Peek);
-        if chevron_hot {
-            c.fill_rrect(x as f32, ry as f32 + sf(4.0), qw as f32, (ph - si(8)) as f32, sf(7.0), WHITE, 0.09);
-        }
-        c.text(x, ry, qw, ph, "\u{E70E}", &f.icon, WHITE, 0.75, Align::Center);
-        hits.push((RECT { left: x, top: 0, right: x + qw, bottom: h }, BHit::Peek));
-        x += qw;
-        let quick_x = x;
-        let qtot = qw * 2 + batt_w;
-        if hov(BHit::Quick) {
-            c.fill_rrect(quick_x as f32, ry as f32 + sf(4.0), qtot as f32, (ph - si(8)) as f32, sf(7.0), WHITE, 0.09);
-        }
-        let (up, wifi) = b.net;
-        c.text(x, ry, qw, ph, if wifi || !up { "\u{E701}" } else { "\u{E839}" }, &f.icon, WHITE, if up { 0.95 } else { 0.35 }, Align::Center);
-        x += qw;
-        let vol = if lv.muted || lv.master <= 0.001 {
-            "\u{E74F}"
-        } else {
-            ["\u{E993}", "\u{E994}", "\u{E995}"][((lv.master * 3.0) as usize).min(2)]
-        };
-        c.text(x, ry, qw, ph, vol, &f.icon, WHITE, 0.95, Align::Center);
-        x += qw;
-        if let Some((p, ch)) = batt {
-            let lvl = (p as u32 / 10).min(10);
-            let g = match (ch, lvl) {
-                (false, 10) => '\u{E83F}',
-                (true, 10) => '\u{E83E}',
-                (false, l) => char::from_u32(0xE850 + l).unwrap_or('\u{E83F}'),
-                (true, l) => char::from_u32(0xE85A + l).unwrap_or('\u{E83E}'),
-            };
-            c.text(x + si(2), ry, si(20), ph, &g.to_string(), &f.icon, if p <= 15 && !ch { 0xFF6B6B } else { WHITE }, 0.95, Align::Center);
-            c.text(x + si(22), ry, batt_w - si(22), ph, &format!("%{p}"), &f.small, WHITE, 0.8, Align::Left);
-            x += batt_w;
-        }
-        hits.push((RECT { left: quick_x, top: 0, right: x, bottom: h }, BHit::Quick));
-        if hov(BHit::Clock) {
-            c.fill_rrect(x as f32, ry as f32 + sf(4.0), clock_w as f32, (ph - si(8)) as f32, sf(7.0), WHITE, 0.09);
-        }
-        let lh = si(16);
-        let y0 = (h - lh * 2) / 2;
-        c.text(x, y0, clock_w - si(8), lh, &format!("{:02}:{:02}", t.wHour, t.wMinute), &f.clock, WHITE, 0.95, Align::Right);
-        c.text(x, y0 + lh, clock_w - si(8), lh, &format!("{:02}.{:02}.{}", t.wDay, t.wMonth, t.wYear), &f.clock, WHITE, 0.75, Align::Right);
-        hits.push((RECT { left: x, top: 0, right: x + clock_w, bottom: h }, BHit::Clock));
-        // the last few pixels on the right: show the desktop, as in Windows
-        c.fill_rrect((w - si(5)) as f32, (h / 3) as f32, sf(2.0), (h / 3) as f32, sf(1.0), WHITE, if hov(BHit::Desktop) { 0.5 } else { 0.0 });
-        hits.push((RECT { left: w - si(8), top: 0, right: w, bottom: h }, BHit::Desktop));
-    });
-    let hw = BAR.with(|b| {
+    });    let hw = BAR.with(|b| {
         let mut b = b.borrow_mut();
         b.hits = hits;
         b.sig = sig;
         b.hwnd
     });
-    c.present(hw, tb.left, tb.top);
+    c.present(hw, area.left, area.top);
     unsafe {
         if !IsWindowVisible(hw).as_bool() {
             let _ = ShowWindow(hw, SW_SHOWNOACTIVATE);
@@ -811,8 +718,8 @@ fn render(tb: &RECT, dpi: u32, force: bool) {
 }
 
 fn rerender() {
-    if let Some((tb, _, dpi)) = crate::overlay::bar_env() {
-        render(&tb, dpi, true);
+    if let Some((area, tb, dpi, bg)) = BAR.with(|b| b.borrow().last) {
+        render(&area, &tb, dpi, bg, true);
     }
 }
 
@@ -855,21 +762,6 @@ fn click(k: BHit) {
     match k {
         BHit::Start => keys(&[VK_LWIN]),
         BHit::Search => keys(&[VK_LWIN, VK_S]),
-        BHit::Quick => keys(&[VK_LWIN, VK_A]),
-        BHit::Clock => keys(&[VK_LWIN, VK_N]),
-        BHit::Desktop => keys(&[VK_LWIN, VK_D]),
-        BHit::Peek => {
-            // show Windows' taskbar, then open its hidden icons (Win+B, Enter)
-            let h = BAR.with(|b| {
-                let mut b = b.borrow_mut();
-                b.peek_until = Some(Instant::now() + Duration::from_secs(60));
-                b.hwnd
-            });
-            tick();
-            unsafe {
-                SetTimer(Some(h), T_PEEK_B, 250, None);
-            }
-        }
         BHit::App(i) => {
             let (wins, launch_path, is_active) = BAR.with(|b| {
                 let b = b.borrow();
@@ -961,17 +853,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     let x = (lp.0 & 0xFFFF) as i16 as i32;
     let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
     match msg {
-        WM_TIMER if wp.0 == T_PEEK_B => {
-            let _ = KillTimer(Some(h), T_PEEK_B);
-            keys(&[VK_LWIN, VK_B]);
-            SetTimer(Some(h), T_PEEK_ENTER, 200, None);
-            LRESULT(0)
-        }
-        WM_TIMER if wp.0 == T_PEEK_ENTER => {
-            let _ = KillTimer(Some(h), T_PEEK_ENTER);
-            keys(&[VK_RETURN]);
-            LRESULT(0)
-        }
         WM_TIMER => {
             if wp.0 == T_SOON {
                 let _ = KillTimer(Some(h), T_SOON);
@@ -1002,15 +883,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            // over the sound icon: volume
+            // over an app: that app's volume
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let mut r = RECT::default();
             let _ = GetWindowRect(h, &mut r);
-            if hit_at(pt.x - r.left, pt.y - r.top) == Some(BHit::Quick) {
-                let d = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
-                crate::audio::nudge(false, if d < 0 { -0.02 } else { 0.02 });
-                SetTimer(Some(h), T_SOON, 150, None);
+            if let Some(BHit::App(i)) = hit_at(pt.x - r.left, pt.y - r.top) {
+                let key = BAR.with(|b| b.borrow().apps.get(i).filter(|a| !a.wins.is_empty()).map(|a| a.key.clone()));
+                if let Some(k) = key {
+                    let d = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
+                    crate::audio::nudge_session(stem(&k), if d < 0 { -0.05 } else { 0.05 });
+                }
             }
             LRESULT(0)
         }
