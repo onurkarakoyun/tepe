@@ -3672,14 +3672,10 @@ fn on_hover(h: HWND) {
         u.last_active = Instant::now();
         if island && set.expand {
             u.target = 1.0;
-            if u.t == 0.0 {
-                // open on whatever is most interesting right now
-                let sessions = claude::snapshot();
-                u.tab = if headline(&sessions).is_some() {
-                    Tab::Claude
-                } else {
-                    Tab::Home
-                };
+            // it opens again on the tab it was left on (only the old Nova
+            // tab, which is gone, falls back to Genel)
+            if u.t == 0.0 && u.tab == Tab::Gemini {
+                u.tab = Tab::Home;
             }
         }
         true
