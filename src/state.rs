@@ -263,7 +263,8 @@ pub fn settings() -> Settings {
         monitor: reg_dword(KEY, w!("Monitor")).unwrap_or(0).min(8),
         leagues: reg_dword(KEY, w!("Leagues")).unwrap_or(0b11),
         all_goals: g(w!("AllGoals"), false),
-        custom_bar: g(w!("CustomBar"), false),
+        // Tepe's own taskbar is shelved: Windows' bar stays
+        custom_bar: false,
     }
 }
 

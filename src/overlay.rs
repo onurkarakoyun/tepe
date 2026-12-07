@@ -892,10 +892,10 @@ fn render_strip(h: HWND, e: &Env) -> bool {
     let f = Fonts::get(e.dpi);
     let Some(m) = Canvas::new(1, 1) else { return false };
     let hh = (e.tb.bottom - e.tb.top).max(1);
-    let pad = si(6);
+    let pad = si(12);
     let lh = si(18);
     let cover_on = e.set.cover && media.is_some();
-    let csz = (hh - si(14)).max(si(16));
+    let csz = (hh - si(18)).max(si(16));
 
     let tw = media.as_ref().map_or(0, |md| m.measure(&md.title, &f.title).max(m.measure(&md.artist, &f.sub)).min(si(150)));
     let glyph_w = if media.is_some() && !cover_on { m.measure(ICON_MUSIC, &f.icon) + si(6) } else { 0 };
@@ -910,6 +910,13 @@ fn render_strip(h: HWND, e: &Env) -> bool {
     let Some(mut c) = Canvas::new(total, hh) else { return false };
     // alpha 1 everywhere: invisible, but the whole strip takes clicks
     c.clear(0x0100_0000);
+    // a soft rounded frame around it all
+    {
+        let (fy, fh) = (si(4) as f32, (hh - si(8)) as f32);
+        let fw = (total - si(2)) as f32;
+        c.fill_rrect(1.0, fy, fw, fh, si(8) as f32, fg, if e.light { 0.05 } else { 0.06 });
+        c.stroke_rrect(1.0, fy, fw, fh, si(8) as f32, 1.0, fg, if e.light { 0.16 } else { 0.18 });
+    }
     let ys = |n: usize| -> [i32; 2] {
         if n == 2 {
             let y0 = (hh - lh * 2) / 2;

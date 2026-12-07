@@ -20,8 +20,7 @@ Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalış
 - **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`. İkinci sayfada: ekran kaydı (Game Bar), ping, çeviri ve AI işlemleri (özetle, düzelt, resmîleştir, kısalt, açıkla; sonuç panoya), uygulama bazlı ses karıştırıcı, Steam ve Epic oyun kütüphanesi, günlük AI kullanımı, AI sohbet.
 - **Futbol:** seçilen liglerin ve favori takımların canlı skorları (ESPN, anahtar gerekmez). Maça tıklayınca goller, kartlar ve istatistikler (30 sn'de bir yenilenir); takım adına tıklayınca son maçlar ve fikstür. Gol olunca ada küçükken bile açılır: zıplayan top, sonra AEK 0-1 GS (atan taraf kalın). Kırmızı kart ve kaçan penaltı da bildirilir.
 - **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
-- **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri.
-- **Tepe görev çubuğu (isteğe bağlı):** Windows'un çubuğunun üstüne oturur ama sağdaki sistem tepsisini (gizli simgeler, ağ, ses, saat) Windows'a bırakır. Solda müzik ve piller, ortada Başlat, arama, sabitlenmiş ve açık uygulamalar (etkin olan turuncu çerçeveli; tekerlekle uygulamanın sesi). Tam ekran uygulamada çekilir.
+- **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri, yuvarlak bir çerçeve içinde.
 - **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
 - **Claude Code durumu:** hook'lar üzerinden. Oturum yokken Claude sekmesi kullanımı gösterir: 5 saatlik pencerede harcanan token ve sıfırlanmaya kalan süre, son 7 günün günlük dağılımı (~/.claude/projects kayıtlarından hesaplanır; planın kesin limiti bilinmez).
 - **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
@@ -54,7 +53,7 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 | `media.rs` / `lyrics.rs` | Çalan şarkı (Windows medya oturumu) ve lrclib.net sözleri |
 | `audio.rs` | Bilgisayar ve şarkı uygulamasının ses seviyesi |
 | `extras.rs` | Sayaç, pano geçmişi, notlar, takvim (iCal), hava durumu |
-| `taskbar.rs` | Tepe görev çubuğu |
+| `taskbar.rs` | Rafa kalkan Tepe görev çubuğu (kapalı; eski sürümün gizlediği çubuğu geri getirir) |
 | `usage.rs` | Claude Code kullanımı (yerel kayıtlardan) |
 | `football.rs` | Skorlar, maç ayrıntısı, takım sayfası, gol efekti |
 | `tools.rs` | Araçlar sekmesi (uyanık tut, renk, hesap makinesi, kronometre, ses kaydı) |
