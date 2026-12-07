@@ -300,6 +300,20 @@ fn secs() -> f32 {
     EPOCH.get_or_init(Instant::now).elapsed().as_secs_f32()
 }
 
+/// Every screen, in Windows' order: (whole area, handle).
+pub fn monitors() -> Vec<(RECT, HMONITOR)> {
+    unsafe extern "system" fn add(hm: HMONITOR, _: HDC, r: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+        let v = &mut *(lp.0 as *mut Vec<(RECT, HMONITOR)>);
+        v.push((*r, hm));
+        true.into()
+    }
+    let mut v: Vec<(RECT, HMONITOR)> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+
 fn env() -> Option<Env> {
     unsafe {
         let tray = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok()?;
@@ -313,12 +327,31 @@ fn env() -> Option<Env> {
             }
         }
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromWindow(tray, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let primary = MonitorFromWindow(tray, MONITOR_DEFAULTTOPRIMARY);
+        let _ = GetMonitorInfoW(primary, &mut mi);
         let dpi = match GetDpiForWindow(tray) {
             0 => 96,
             d => d,
         };
-        Some(Env { tb, notify_left, mon: mi.rcMonitor, dpi, light: state::light_taskbar(), set: state::settings() })
+        let set = state::settings();
+        // another screen chosen in the settings: its own taskbar, size and DPI
+        if let Some(&(rect, hm)) = (set.monitor > 0).then(|| monitors()).as_ref().and_then(|m| m.get(set.monitor as usize - 1)) {
+            if hm != primary {
+                let (mut dx, mut dy) = (96u32, 96u32);
+                let _ = GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+                let mut tb2 = RECT { left: rect.left, top: rect.bottom - (tb.bottom - tb.top), right: rect.right, bottom: rect.bottom };
+                let mut prev: Option<HWND> = None;
+                while let Ok(w2) = FindWindowExW(None, prev, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
+                    if MonitorFromWindow(w2, MONITOR_DEFAULTTONEAREST) == hm {
+                        let _ = GetWindowRect(w2, &mut tb2);
+                        break;
+                    }
+                    prev = Some(w2);
+                }
+                return Some(Env { tb: tb2, notify_left: 0, mon: rect, dpi: dx, light: state::light_taskbar(), set });
+            }
+        }
+        Some(Env { tb, notify_left, mon: mi.rcMonitor, dpi, light: state::light_taskbar(), set })
     }
 }
 
@@ -2930,6 +2963,9 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => {}
         },
         state::WM_APP_OPEN => settings_win::open(),
+        state::WM_APP_QUIT => {
+            let _ = DestroyWindow(state::overlay());
+        }
         WM_HOTKEY if wp.0 as i32 == HOTKEY_ASK => ask_anywhere(),
         WM_HOTKEY if wp.0 as i32 == HOTKEY_TALK => talk(),
         WM_HOTKEY => {
@@ -3067,6 +3103,10 @@ pub fn run() {
     unsafe {
         let class = w!("TepeWindow");
         // one instance only; starting it again opens the settings
+        // run from Downloads or a USB stick: install, then hand over
+        if crate::install::self_install() {
+            return;
+        }
         let _guard = CreateMutexW(None, true, w!("Local\\TepeSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(other) = FindWindowW(class, w!("Tepe")) {

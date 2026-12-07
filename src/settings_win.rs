@@ -25,6 +25,7 @@ enum Act {
     Size(u32),
     Gestures,
     ClipMem(u32),
+    Monitor(u32),
     Lyrics,
     GeminiKey,
     GeminiGet,
@@ -341,7 +342,15 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 Ctrl::Seg(vec!["Saatin yanı", "Sol uç"], if set.bottom_right { 0 } else { 1 }, vec![Act::Side(true), Act::Side(false)]),
             );
             side_row.enabled = set.strip();
-            let mut expand = row("Üzerine gelince büyüsün", Some("Ada açılır; tıklamalar küçükken arkasına geçer"), Ctrl::Toggle(set.expand, Act::Expand));
+            let mut expand = row("Üzerine gelince büyüsün", None, Ctrl::Toggle(set.expand, Act::Expand));
+            // which screen: the main one or any other
+            const SCREENS: [&str; 5] = ["Ana ekran", "1. ekran", "2. ekran", "3. ekran", "4. ekran"];
+            let n = crate::overlay::monitors().len().clamp(1, 4);
+            let screen = row(
+                "Hangi ekranda",
+                None,
+                Ctrl::Seg(SCREENS[..=n].to_vec(), (set.monitor as usize).min(n), (0..=n as u32).map(Act::Monitor).collect()),
+            );
             expand.enabled = set.island();
             p.card(
                 &mut y,
@@ -357,6 +366,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                     ),
                     side_row,
                     expand,
+                    screen,
                 ],
             );
             let mut accent = row(
@@ -375,7 +385,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 Ctrl::Seg(vec!["Küçük", "Normal", "Büyük"], set.size as usize, vec![Act::Size(0), Act::Size(1), Act::Size(2)]),
             );
             size.enabled = set.island();
-            let gest = row("Göz animasyonları", Some("Nova arada etrafa bakar, göz kırpar, kalp olur"), Ctrl::Toggle(set.gestures, Act::Gestures));
+            let gest = row("Göz animasyonları", None, Ctrl::Toggle(set.gestures, Act::Gestures));
             p.card(&mut y, vec![accent, size, gest]);
         }
         1 => p.card(
@@ -517,6 +527,7 @@ fn apply(h: HWND, a: Act) {
         Act::Size(z) => s.size = z,
         Act::Gestures => s.gestures = !s.gestures,
         Act::ClipMem(m) => s.clip_mem = m,
+        Act::Monitor(m) => s.monitor = m,
         Act::Lyrics => s.lyrics = !s.lyrics,
         Act::Wake => s.wake = !s.wake,
         Act::Speak => s.speak = !s.speak,

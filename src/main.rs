@@ -10,6 +10,7 @@ mod gemini;
 mod hid;
 mod http;
 mod input;
+mod install;
 mod lyrics;
 mod media;
 mod overlay;

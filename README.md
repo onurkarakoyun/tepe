@@ -1,47 +1,81 @@
 # Tepe
 
-Windows için ekranın tepesinde duran küçük bir kişisel asistan: **Nova**. Rust ve saf Win32 ile yazıldı, az bellek kullanır.
+<img src="assets/tepe.png" width="72" align="right" alt="Tepe logosu">
 
-- **Ada:** ekranın üst kenarına yapışık çentik. İçinde Nova'nın iki parlayan gözü var; müzikte sallanır, Claude çalışırken etrafa bakınır, izin beklerken irileşir, iş bitince güler, dinlerken gözleri sesle büyür, uzun süre bir şey olmazsa uyur.
-  - Üzerine gelince açılır: üstte tarih ve saat, solda Nova ve sekmeye göre büyük bir değer, altta simgeli sekme çubuğu (mikrofon, sekmeler, ayarlar dişlisi).
-  - Sekmeler: **Genel**, **Müzik** (kapak, kontroller, zamanlı şarkı sözleri), **Claude** (istek, son adımlar, OKU / DÜZENLE / TEST / BİTTİ), **Nova** (Gemini sohbeti), **Sayaç** (5/15/25/50 dk odak zamanlayıcı), **Takvim** (telefondaki takvim, gizli iCal adresiyle), **Pano** (kopyalananlar; yalnız bellekte, şifre yöneticilerininki alınmaz), **Notlar**, **Sistem** (CPU, GPU, VRAM, RAM, C: diski, ağ), **Cihazlar**.
-  - Küçükken tıklamalar arkasına geçer (tarayıcı sekmesi açmak gibi); fare üzerinde kısa bir an durunca açılır.
-- **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri. "İkisi birden" modunda şarkı adı adada tekrar yazılmaz.
-- **Nova (Gemini):** kendi ücretsiz API anahtarınla.
-  - `Ctrl+Alt+G` yazarak sorar, `Ctrl+Alt+Space` ya da mikrofon düğmesi sesle sorar.
-  - İstenirse "Nova" diye seslenince dinlemeye başlar (Ayarlar › Asistan; varsayılan kapalı). Uyandırma sözcüğü cihazdaki Windows konuşma tanıyıcısıyla tanınır; soru, kayıt olarak Gemini'ye gider, cevap Türkçe sesle okunur.
-  - Anahtar HKCU'da DPAPI ile şifreli saklanır. Model meşgulse sıradaki modele geçer.
-- **Oyun modu:** tam ekran oyun ya da video açıkken (Valorant, CS2, Fortnite ve diğerleri) iki pencere de gizlenir, zamanlayıcılar, pil okuma, sistem ölçümü ve uyandırma sözcüğü durur.
-- **Kablosuz cihaz pilleri:** Razer DeathAdder V3 Pro, SteelSeries Apex Pro Mini Wireless, HyperX Cloud III Wireless (USB alıcı üzerinden) ve bağlı tüm Bluetooth cihazları (Xbox kolu, kulaklıklar, BLE mouse; Windows'un okuduğu pil değeri).
-- **Şarkı sözleri:** lrclib.net'ten (anahtarsız); yalnız şarkı adı, sanatçı ve süre gönderilir.
-- **Claude Code durumu:** hook'lar üzerinden hangi oturumun çalıştığını, izin beklediğini ya da bitirdiğini gösterir.
-- Yatay ayarlar penceresi (kenar çubuğunda sayfalar), tepsi simgesi, düşük pil bildirimi, Windows ile başlatma.
+Windows için ekranın tepesinde duran küçük bir kişisel asistan: **Nova**. Rust ve saf Win32 ile yazıldı; tek bir exe, kurulum programı yok, az bellek kullanır (boşta birkaç MB).
 
-Sistem sayaçları yalnızca Sistem sekmesi açıkken ölçülür. Windows kilit ekranı ayrı, korumalı bir masaüstünde çalışır; normal uygulamalar orada pencere gösteremez.
+## Kurulum (başka bir bilgisayara)
 
-Eski adı Seritbar'dı; ilk açılışta ayarlar, Gemini anahtarı ve otomatik başlatma kaydı yeni ada taşınır, Claude Code hook'ları yeni exe yoluna güncellenir.
+1. GitHub'da **Releases** sayfasından en son `tepe.exe`'yi indir.
+2. Çift tıkla. Tepe kendini `%LOCALAPPDATA%\Programs\Tepe\` klasörüne kopyalar, Masaüstü ve Başlat menüsüne **Tepe** kısayolu ekler ve oradan açılır.
+3. Güncellemek için yeni `tepe.exe`'yi indirip yine çift tıkla: eski sürümü kapatır, yerine geçer. Ayarlar, Gemini anahtarı, takvim bağlantıları ve notlar korunur.
 
-## Derleme
+Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalıştır**. Ayarlar `HKCU\Software\Tepe`'de, notlar `%APPDATA%\Tepe\notlar.txt`'de durur. Kaldırmak için: Ayarlar › Genel › Çıkış, ardından o klasörü ve kısayolları sil.
+
+## Neler var
+
+- **Ada:** ekranın üst kenarına yapışık çentik, içinde Nova'nın iki gözü. Müzikte sallanır, Claude çalışırken bakınır, arada göz kırpar, etrafa bakar, kalp olur. Üzerine gelince açılır; küçükken tıklamalar arkasına geçer.
+  - Başlıkta tarih, hava durumu, **bilgisayarın sesi** (sürüklenebilir) ve saat.
+  - **Genel**, **Müzik** (kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler), **Claude**, **Nova** (Gemini sohbeti), **Sayaç**, **Takvim** (aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri), **Pano** (yazı ve resim geçmişi, tek tek silme), **Notlar**, **Araçlar**, **Sistem**, **Cihazlar**.
+- **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`.
+- **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
+- **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri.
+- **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
+- **Claude Code durumu:** hook'lar üzerinden.
+- **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
+- **Özelleştirme:** hangi ekranda, vurgu rengi, ada boyutu, göz animasyonları, pano resim belleği.
+
+## Geliştirme
+
+Gerekenler: [Rust](https://rustup.rs) (stable, `x86_64-pc-windows-msvc`) ve Visual Studio Build Tools'tan **C++ ile masaüstü geliştirme** (MSVC bağlayıcısı ve Windows SDK; `rc.exe` logoyu exe'ye gömer).
 
 ```powershell
+git clone https://github.com/onurkarakoyun/tepe
+cd tepe
 cargo build --release
+.\target\release\tepe.exe
 ```
 
-Proje klasörünün yolu çok uzunsa (260 karakter sınırı) bağlayıcı hata verebilir; o durumda `CARGO_TARGET_DIR` ile kısa bir klasör seçin.
+`target` içinden çalışan derlemeler kendini kurmaz; kurulu sürüme dokunmadan denenebilir (aynı anda yalnız bir Tepe çalışır, önce kurulu olanı kapat). Proje yolu çok uzunsa bağlayıcı hata verebilir; `CARGO_TARGET_DIR` ile kısa bir klasör seç. Hesap makinesi testleri: `cargo test`.
+
+Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, `git push --tags`. GitHub Actions exe'yi derleyip Releases'a ekler.
+
+### Kod haritası
+
+| Dosya | Ne yapar |
+|---|---|
+| `main.rs` | Giriş; `tepe.exe hook` Claude Code hook'u olarak çalışır |
+| `overlay.rs` | Ada ve şerit pencereleri, sekmeler, çizim, fare, kısayollar |
+| `canvas.rs` | Katmanlı pencereler için küçük 2B çizici (yuvarlak kutu, gölge, GDI yazı) |
+| `settings_win.rs` | Ayarlar penceresi |
+| `state.rs` | Paylaşılan durum ve HKCU ayarları |
+| `media.rs` / `lyrics.rs` | Çalan şarkı (Windows medya oturumu) ve lrclib.net sözleri |
+| `audio.rs` | Bilgisayar ve şarkı uygulamasının ses seviyesi |
+| `extras.rs` | Sayaç, pano geçmişi, notlar, takvim (iCal), hava durumu |
+| `tools.rs` | Araçlar sekmesi (uyanık tut, renk, hesap makinesi, kronometre, ses kaydı) |
+| `gemini.rs` / `voice.rs` / `input.rs` | Nova: Gemini, ses tanıma ve okuma, yazı kutusu |
+| `battery.rs` / `hid.rs` | Kablosuz cihaz pilleri (HID ve Bluetooth) |
+| `claude.rs` | Claude Code hook'ları ve oturum durumu |
+| `sysmon.rs` | CPU, GPU, RAM, disk, ağ |
+| `install.rs` | Tek dosyadan kurulum ve güncelleme |
+| `crash.rs` | Çökme kaydı (`%LOCALAPPDATA%\Tepe\cokme.txt`) |
+
+### Hata ayıklama
+
+- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|system|devices`: ada o sekmede açık başlar.
+- `TEPE_SETTINGS_PAGE=0..6`: ayarlar o sayfada açılır.
+- `TEPE_ASK="soru"`: açılışta Nova'ya soru gönderir.
+- `TEPE_GESTURE=0..10`: göz animasyonlarından birini tekrarlar.
+- `TEPE_HOOK_LOG=<dosya>`: hook verisini dosyaya yazar.
+- `TEPE_NO_INSTALL=1`: exe kendini kurmaz.
 
 ## Claude Code bağlantısı
 
-Ayarlar › Claude Code › **Claude Code'a bağla**, `~/.claude/settings.json` dosyasına şu olaylar için `tepe.exe hook` komutunu **async** hook olarak ekler: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification, Stop, SessionEnd. İlk değişiklikten önce dosyanın yedeği alınır. Hook'lar Claude Code'a hiçbir şey geri yazmaz, yani onu bekletmez ve kararlarını etkilemez. Aynı düğme hook'ları geri kaldırır. Exe taşınırsa Tepe açılışta hook yolunu kendisi günceller.
-
-## Hata ayıklama
-
-- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|system|devices`: ada açık halde başlar (ekran görüntüsü için).
-- `TEPE_ASK="soru"`: açılışta Nova'ya yazılı bir soru gönderir.
-- `TEPE_SETTINGS_PAGE=0..5`: ayarlar penceresi o sayfada açılır.
-- `TEPE_HOOK_LOG=<dosya>`: hook sürecinin aldığı ve gönderdiği veriyi dosyaya yazar.
+Ayarlar › Claude Code › **Claude Code'a bağla**, `~/.claude/settings.json` dosyasına `tepe.exe hook` komutunu **async** hook olarak ekler (önce yedek alır). Hook'lar Claude Code'a hiçbir şey geri yazmaz. Exe taşınırsa Tepe açılışta hook yolunu kendisi günceller.
 
 ## Pil protokolleri
 
 - Razer: OpenRazer'ın 90 baytlık feature report'u (sınıf 0x07, komut 0x80/0x84).
-- SteelSeries Apex Pro Mini: 0xFFC1 koleksiyonunun "güncel" input report'u (`00 12 VV`), komut gönderilmez — BatteryHub projesinden.
+- SteelSeries Apex Pro Mini: 0xFFC1 koleksiyonunun input report'u (`00 12 VV`), BatteryHub projesinden.
 - HyperX Cloud III Wireless: 0xFF13 koleksiyonuna `66 89` output report'u, yanıtın 4. baytı.
+- Bluetooth: Windows'un aygıt özelliği `{104EA319-6EE2-4701-BD47-8DDBF425BBE5},2`.

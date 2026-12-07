@@ -20,6 +20,8 @@ pub const WM_APP_GEMINI: u32 = WM_APP + 4;
 pub const WM_APP_SYS: u32 = WM_APP + 5;
 pub const WM_APP_VOICE: u32 = WM_APP + 6;
 pub const WM_APP_AUDIO: u32 = WM_APP + 7;
+/// a newer copy is being installed: close
+pub const WM_APP_QUIT: u32 = WM_APP + 8;
 
 /// The app's name, and its little character's.
 pub const APP: &str = "Tepe";
@@ -198,6 +200,8 @@ pub struct Settings {
     pub gestures: bool,
     /// memory for pictures in the clipboard history: index into CLIP_MB
     pub clip_mem: u32,
+    /// 0: the main screen, n: the n-th screen in Windows' order
+    pub monitor: u32,
 }
 
 pub const CLIP_MB: [u32; 4] = [100, 250, 500, 1000];
@@ -250,6 +254,7 @@ pub fn settings() -> Settings {
         size: reg_dword(KEY, w!("Size")).unwrap_or(1).min(2),
         gestures: g(w!("Gestures"), true),
         clip_mem: reg_dword(KEY, w!("ClipMem")).unwrap_or(0).min(3),
+        monitor: reg_dword(KEY, w!("Monitor")).unwrap_or(0).min(8),
     }
 }
 
@@ -259,6 +264,7 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("Size"), s.size);
     set_reg_dword(KEY, w!("Gestures"), s.gestures as u32);
     set_reg_dword(KEY, w!("ClipMem"), s.clip_mem);
+    set_reg_dword(KEY, w!("Monitor"), s.monitor);
     for (n, v) in [
         (w!("Position"), s.bottom_right),
         (w!("Cover"), s.cover),

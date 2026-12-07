@@ -4,25 +4,33 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Mutex;
 
-use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::canvas::{Align, Canvas, Font};
+use crate::canvas::Canvas;
 use crate::state::WM_APP_TRAY;
 
 static ICON: AtomicIsize = AtomicIsize::new(0);
 static TIP: Mutex<String> = Mutex::new(String::new());
 
-/// App icon: a violet-to-pink rounded square with a white note.
+/// App icon: Nova's two eyes on a black rounded square (assets/tepe.ico,
+/// built into the exe); drawn by hand if the resource is missing.
 pub fn make_icon(px: i32) -> Option<HICON> {
+    unsafe {
+        let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).ok()?;
+        if let Ok(h) = LoadImageW(Some(inst.into()), windows::core::PCWSTR(1 as *const u16), IMAGE_ICON, px, px, LR_DEFAULTCOLOR) {
+            return Some(HICON(h.0));
+        }
+    }
     let mut c = Canvas::new(px, px)?;
     let p = px as f32;
-    c.fill_rrect_grad(0.0, 0.0, p, p, p * 0.28, 0x8B5CF6, 0xEC4899, 1.0);
-    let f = Font::new((p * 0.6) as i32, 400, w!("Segoe Fluent Icons"));
-    c.text(0, 0, px, px, crate::overlay::ICON_MUSIC, &f, 0xFFFFFF, 1.0, Align::Center);
+    c.fill_rrect(0.0, 0.0, p, p, p * 0.26, 0x08080A, 1.0);
+    let (ew, eh) = ((p * 0.15).max(2.0), p * 0.36);
+    for k in [-1.0f32, 1.0] {
+        c.fill_rrect(p * 0.5 + k * p * 0.155 - ew / 2.0, p * 0.5 - eh / 2.0, ew, eh, ew / 2.0, 0xEAF4FF, 1.0);
+    }
     c.into_icon()
 }
 
