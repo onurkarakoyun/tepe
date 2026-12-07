@@ -1,32 +1,120 @@
+<div align="center">
+
+<img src="assets/tepe.png" width="96" alt="Tepe logosu">
+
 # Tepe
 
-<img src="assets/tepe.png" width="72" align="right" alt="Tepe logosu">
+**Windows için ekranın tepesinde duran küçük kişisel asistan: Nova.**
 
-Windows için ekranın tepesinde duran küçük bir kişisel asistan: **Nova**. Rust ve saf Win32 ile yazıldı; tek bir exe, kurulum programı yok, az bellek kullanır (boşta birkaç MB).
+Müzik, hava, takvim, canlı skorlar, yapılacaklar ve Claude Code durumu, hepsi ekranın üstündeki tek bir adada.
 
-## Kurulum (başka bir bilgisayara)
+[![Son sürüm](https://img.shields.io/github/v/release/onurkarakoyun/tepe?label=s%C3%BCr%C3%BCm&color=F7B08C)](https://github.com/onurkarakoyun/tepe/releases/latest)
+![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows)
+![Rust](https://img.shields.io/badge/Rust-saf%20Win32-B7410E?logo=rust)
+![Bellek](https://img.shields.io/badge/bellek-~10%20MB-5BD68A)
 
-1. GitHub'da **Releases** sayfasından en son `tepe.exe`'yi indir.
-2. Çift tıkla. Tepe kendini `%LOCALAPPDATA%\Programs\Tepe\` klasörüne kopyalar, Masaüstü ve Başlat menüsüne **Tepe** kısayolu ekler ve oradan açılır.
-3. Güncellemek için yeni `tepe.exe`'yi indirip yine çift tıkla: eski sürümü kapatır, yerine geçer. Ayarlar, Gemini anahtarı, takvim bağlantıları ve notlar korunur.
+### [⬇ tepe.exe'yi indir](https://github.com/onurkarakoyun/tepe/releases/latest/download/tepe.exe)
 
-Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalıştır**. Ayarlar `HKCU\Software\Tepe`'de, notlar `%APPDATA%\Tepe\notlar.txt`'de durur. Kaldırmak için: Ayarlar › Genel › Çıkış, ardından o klasörü ve kısayolları sil.
+<img src="assets/screens/home.png" width="600" alt="Tepe: Genel sekmesi">
+
+</div>
+
+## İçindekiler
+
+- [Ekran görüntüleri](#ekran-görüntüleri)
+- [Kurulum](#kurulum)
+- [İlk ayarlar](#ilk-ayarlar)
+- [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma)
+- [Neler var](#neler-var)
+- [Kısayollar](#kısayollar)
+- [Sorun giderme](#sorun-giderme)
+- [Geliştirme](#geliştirme)
+
+## Ekran görüntüleri
+
+| Hava · saatlik | Hava · 7 gün |
+|---|---|
+| <img src="assets/screens/weather.png" alt="Hava, saatlik"> | <img src="assets/screens/weather2.png" alt="Hava, 7 gün"> |
+| **Futbol** | **Yapılacaklar** |
+| <img src="assets/screens/football.png" alt="Futbol"> | <img src="assets/screens/todo.png" alt="Yapılacaklar"> |
+| **Araçlar** | **Genel** |
+| <img src="assets/screens/tools.png" alt="Araçlar"> | <img src="assets/screens/home.png" alt="Genel"> |
+
+## Kurulum
+
+Kurulum programı yok; tek bir `tepe.exe` var. Windows 11, 64 bit. (Windows 10'da da çalışır ama Segoe Fluent simgeleri olmadığı için bazı simgeler boş görünür.)
+
+1. **İndir:** [Releases](https://github.com/onurkarakoyun/tepe/releases/latest) sayfasından en son `tepe.exe`'yi indir.
+2. **Çalıştır:** indirdiğin dosyaya çift tıkla.
+   - Windows SmartScreen *"Windows bilgisayarınızı korudu"* derse **Ek bilgi › Yine de çalıştır**'a bas. Exe imzalı olmadığı için bu uyarı çıkar.
+3. **Kendini kurar:** Tepe kendini `%LOCALAPPDATA%\Programs\Tepe\` klasörüne kopyalar, Masaüstü ve Başlat menüsüne **Tepe** kısayolu ekler ve oradan açılır. İndirdiğin dosyayı artık silebilirsin.
+4. **Ada belirir:** ekranın üst ortasında küçük siyah bir çentik görürsün. Üzerine gelince açılır; sekmeler alttaki çubuktadır.
+5. **Windows ile başlat:** Ayarlar › Genel › *Windows ile başlat*. Tepe, oturum açılınca hemen çalışan bir Görev Zamanlayıcı görevi kurar (yönetici izni gerekmez).
+
+Ayarları açmak için: adadaki dişli simgesi, görev çubuğu bildirim alanındaki Tepe simgesi ya da Tepe'yi ikinci kez çalıştırmak.
+
+## İlk ayarlar
+
+Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
+
+| Ne | Nerede | Nasıl |
+|---|---|---|
+| **Nova (Gemini)** | Ayarlar › Asistan | [Google AI Studio](https://aistudio.google.com/apikey)'dan ücretsiz bir API anahtarı al, *Anahtar ekle*'ye yapıştır. Anahtar Windows'un şifrelemesiyle (DPAPI) yalnız senin hesabında saklanır. |
+| **Takvim** | Ayarlar › Takvim | Google Takvim › Ayarlar › soldan takvimi seç › *iCal biçimindeki gizli adres*'i kopyala, *Takvim ekle*. Her takvim için tekrarla. Türkiye resmî tatilleri ayrıca açılabilir. |
+| **Futbol** | Ayarlar › Futbol | Ligleri seç, favori takımlarını ekle (ör. *Galatasaray*). Anahtar gerekmez. *Gol efektini dene* ile örnek bir gol oynatılır. |
+| **Claude Code** | Ayarlar › Claude Code | *Claude Code'a bağla*, `~/.claude/settings.json`'a async bir hook ekler (önce yedek alır). Claude çalışırken adanın kenarı renklenir. |
+| **Düzen** | Ayarlar › Düzen / Araçlar | Sekmeleri gizle, Genel kartlarını ▲/▼ ile sırala ve boyutla, araçları sırala. Ayarlar açıkken ada açık kalır, değişiklik anında görünür. |
+
+## Güncelleme ve kaldırma
+
+- **Güncelle:** yeni `tepe.exe`'yi indirip çift tıkla. Eski sürümü kapatır, yerine geçer. Ayarlar, Gemini anahtarı, takvimler, notlar ve yapılacaklar korunur.
+- **Kaldır:** Ayarlar › Genel › *Windows ile başlat*'ı kapat, sonra *Çıkış*. Ardından `%LOCALAPPDATA%\Programs\Tepe` klasörünü ve Masaüstü/Başlat menüsündeki kısayolları sil. Ayarları da silmek istersen: `HKCU\Software\Tepe` kayıt defteri anahtarı ve `%APPDATA%\Tepe` klasörü.
 
 ## Neler var
 
-- **Ada:** ekranın üst kenarına yapışık çentik, içinde Nova'nın iki gözü. Müzikte sallanır, Claude çalışırken bakınır, arada göz kırpar, etrafa bakar, kalp olur. Üzerine gelince açılır; küçükken tıklamalar arkasına geçer.
-  - Başlıkta tarih, hava durumu, **bilgisayarın sesi** (sürüklenebilir) ve saat.
-  - **Genel**, **Müzik** (kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler), **Claude**, **Nova** (Gemini sohbeti), **Sayaç**, **Takvim** (aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri), **Pano** (yazı ve resim geçmişi, tek tek silme), **Notlar**, **Araçlar**, **Futbol**, **Bildirimler** (goller, kartlar, ilk 11'ler, Claude, sayaç ve yapılacaklar birikir; tıklayınca maç açılır), **Sistem**, **Cihazlar**, **Hava** (hissedilen, nem, rüzgâr, UV, gün doğumu/batımı; 24 saatlik ve 7 günlük tahmin), **Yapılacak** (tarihli ya da tarihsiz yapılacaklar listesi; sona "yarın 14:30", "cuma", "15.12" yazılır, zamanı gelince bildirim gelir).
-- **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`. İkinci sayfada: ekran kaydı (Game Bar), ping, çeviri ve AI işlemleri (özetle, düzelt, resmîleştir, kısalt, açıkla; sonuç panoya), uygulama bazlı ses karıştırıcı, Steam ve Epic oyun kütüphanesi, günlük AI kullanımı, AI sohbet.
-- **Futbol:** seçilen liglerin ve favori takımların canlı skorları, armalarıyla SofaScore tarzı kartlarda (ESPN, anahtar gerekmez; canlı maç varken 20 sn'de bir yenilenir). Liste SofaScore gibi lige göre gruplu. Maça tıklayınca Özet (goller, kartlar, istatistikler) ve Kadrolar (iki ilk 11 dizilişiyle sahada); takım adına tıklayınca tüm turnuvalardaki (lig, Avrupa, kupa, hazırlık) son maçlar ve fikstür, onlar da tıklanır. Favori takımın ilk 11'i açıklanınca bildirim gelir. Ayarlar › Futbol › Gol efektini dene. Gol olunca ada küçükken bile açılır: zıplayan top, sonra AEK 0-1 GS (atan taraf kalın). Kırmızı kart ve kaçan penaltı da bildirilir.
-- **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
-- **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri, yuvarlak bir çerçeve içinde.
-- **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
-- **Claude Code durumu:** hook'lar üzerinden. Oturum yokken Claude sekmesi kullanımı gösterir: 5 saatlik pencerede harcanan token ve sıfırlanmaya kalan süre, son 7 günün günlük dağılımı (~/.claude/projects kayıtlarından hesaplanır; planın kesin limiti bilinmez).
-- **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
-- **Düzen:** Ayarlar › Düzen'de sekmeler tek tek gizlenir, Genel'deki kartlar (müzik, Claude, Nova, takvim, hava, futbol, sistem, piller, sayaç, bildirimler, yapılacaklar) ▲/▼ ile sıralanır ve kapalı/yarım/tam seçilir; Ayarlar › Araçlar'da araçlar sıralanır, açılıp kapanır ve döşeme boyutu seçilir. Genel sekmesi üstte büyük saati gösterir. Ayarlar açıkken ada ilgili sekmede açık durur, değişiklik anında görünür.
-- **Windows ile başlat:** Görev Zamanlayıcı'da oturum açılınca hemen çalışan bir görev (\Tepe) olarak kurulur; diğer başlangıç programlarını beklemez. Görev kurulamazsa eski Run kaydına döner.
-- **Özelleştirme:** hangi ekranda, vurgu rengi, ada boyutu, göz animasyonları, pano resim belleği.
+**Ada.** Ekranın üst kenarına yapışık çentik, içinde Nova'nın iki gözü. Müzikte sallanır, Claude çalışırken bakınır, arada göz kırpar. Üzerine gelince açılır; küçükken tıklamalar arkasına geçer. Başlıkta tarih, hava, bilgisayarın sesi ve saat.
+
+**Sekmeler.**
+
+| Sekme | İçinde |
+|---|---|
+| Genel | Büyük saat, selam ve gün; seçtiğin kartlar (müzik, Claude, Nova, takvim, hava, futbol, sistem, piller, sayaç, bildirimler, yapılacaklar) |
+| Müzik | Kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler |
+| Claude | Claude Code oturumu: adımlar, izin istekleri; boştayken 5 saatlik ve haftalık kullanım |
+| Nova | Gemini ile yazılı ve sesli sohbet |
+| Sayaç | 5/15/25/50 dk odak sayacı |
+| Takvim | Aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri |
+| Pano | Yazı ve resim geçmişi |
+| Notlar | Hızlı notlar |
+| Araçlar | Uyanık tut, ekran görüntüsü, renk seçici, hesap makinesi, kronometre, ses kaydı, ekran kaydı, ping, çeviri, AI işlemleri, ses karıştırıcı, oyun kütüphanesi |
+| Futbol | Lige göre gruplu canlı skorlar, Tümü/Canlı/Favoriler; maç sayfası (özet, istatistik, ilk 11 sahada), takım sayfası (tüm turnuvalar) |
+| Bildirim | Goller, kartlar, ilk 11'ler, Claude, sayaç ve yapılacaklar |
+| Sistem | CPU, GPU, VRAM, RAM, disk, ağ |
+| Cihazlar | Kablosuz kulaklık, klavye, fare pilleri (Razer, SteelSeries, HyperX, Bluetooth) |
+| Hava | Hissedilen, nem, rüzgâr, UV, gün doğumu/batımı; 24 saatlik ve 7 günlük tahmin |
+| Yapılacak | Tarihli ya da tarihsiz liste; sona `yarın 14:30`, `cuma`, `15.12` yazılır, zamanı gelince bildirim gelir |
+
+**Diğerleri.** Görev çubuğunda çalan şarkı ve pil şeridi; tam ekran oyun ya da video açıkken gizlenip durma; gol olunca ada küçükken bile açılan gol efekti; vurgu rengi, ada boyutu, hangi ekranda gösterileceği.
+
+## Kısayollar
+
+| Kısayol | İş |
+|---|---|
+| `Ctrl+Alt+G` | Nova'ya yazarak sor |
+| `Ctrl+Alt+Space` | Nova'ya sesle sor |
+| `Ctrl+Alt+C` | Uyanık tut |
+| `Ctrl+Alt+S` | Ekran görüntüsü |
+| `Ctrl+Alt+P` | Renk seçici |
+| `Ctrl+Alt+K` | Hesap makinesi |
+| `Ctrl+Alt+R` | Ses kaydı (Belgeler › Tepe Ses Kayıtları) |
+| `Ctrl+Alt+N` | Adayı açık sabitle |
+
+## Sorun giderme
+
+- **Ada görünmüyor:** tam ekran bir oyun ya da video açıksa Tepe gizlenir (Ayarlar › Genel › *Oyunlarda gizlen*). Bildirim alanındaki simgeden ayarları açabilirsin.
+- **Açılışta geç başlıyor:** Ayarlar › Genel › *Windows ile başlat*'ı kapatıp yeniden aç; eski sürümlerden kalan Run kaydı oturum açma görevine çevrilir.
+- **Ayarlar kayboldu gibi:** Tepe'yi paketli (Microsoft Store/MSIX) bir uygulamanın içinden başlatırsan o uygulamanın özel kayıt defteri kopyasına yazar. Tepe 0.7.2'den beri bunu fark edip kendini normal yoldan yeniden açar.
+- **Çöktü:** Windows onu yeniden başlatır; nerede çöktüğü `%LOCALAPPDATA%\Tepe\cokme.txt`'ye yazılır. Bu dosyayla bir [issue](https://github.com/onurkarakoyun/tepe/issues) açabilirsin.
 
 ## Geliştirme
 
@@ -69,9 +157,9 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 
 ### Hata ayıklama
 
-- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|tools2|mixer|games|ai|football|match|team|system|devices`: ada o sekmede açık başlar (`match`/`team`: listedeki ilk biten maç ve ev sahibi takım).
+- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|tools2|mixer|games|ai|football|match|team|lineup|notifs|weather|weather2|todo|system|devices`: ada o sekmede açık başlar (`match`/`team`: listedeki ilk biten maç ve ev sahibi takım).
 - `TEPE_GOAL=1`: 3 sn sonra gol efektini oynatır.
-- `TEPE_SETTINGS_PAGE=0..6`: ayarlar o sayfada açılır.
+- `TEPE_SETTINGS_PAGE=0..9`: ayarlar o sayfada açılır.
 - `TEPE_ASK="soru"`: açılışta Nova'ya soru gönderir.
 - `TEPE_GESTURE=0..10`: göz animasyonlarından birini tekrarlar.
 - `TEPE_HOOK_LOG=<dosya>`: hook verisini dosyaya yazar.
