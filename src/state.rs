@@ -206,6 +206,12 @@ pub struct Settings {
     pub leagues: u32,
     /// Araçlar tiles taken off the island, one bit per tools::TOOL_NAMES entry
     pub tools_hidden: u32,
+    /// tab bar entries taken away, one bit per overlay::TABS entry
+    pub tabs_hidden: u32,
+    /// Genel's cards: two bits each (0 off, 1 half, 2 full) per overlay::HOME_WIDGETS entry
+    pub home_sizes: u32,
+    /// Araçlar tiles per row: 3, 4 or 5
+    pub tool_cols: u32,
     /// notify every goal in those leagues, not only the favourite teams'
     pub all_goals: bool,
     /// Tepe's own taskbar in place of Windows' one
@@ -265,6 +271,9 @@ pub fn settings() -> Settings {
         monitor: reg_dword(KEY, w!("Monitor")).unwrap_or(0).min(8),
         leagues: reg_dword(KEY, w!("Leagues")).unwrap_or(0b11),
         tools_hidden: reg_dword(KEY, w!("ToolsHidden")).unwrap_or(0),
+        tabs_hidden: reg_dword(KEY, w!("TabsHidden")).unwrap_or(0),
+        home_sizes: reg_dword(KEY, w!("HomeWidgets")).unwrap_or(crate::overlay::HOME_DEFAULT),
+        tool_cols: reg_dword(KEY, w!("ToolCols")).unwrap_or(4).clamp(3, 5),
         all_goals: g(w!("AllGoals"), false),
         // Tepe's own taskbar is shelved: Windows' bar stays
         custom_bar: false,
@@ -280,6 +289,9 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("Monitor"), s.monitor);
     set_reg_dword(KEY, w!("Leagues"), s.leagues);
     set_reg_dword(KEY, w!("ToolsHidden"), s.tools_hidden);
+    set_reg_dword(KEY, w!("TabsHidden"), s.tabs_hidden);
+    set_reg_dword(KEY, w!("HomeWidgets"), s.home_sizes);
+    set_reg_dword(KEY, w!("ToolCols"), s.tool_cols);
     set_reg_dword(KEY, w!("AllGoals"), s.all_goals as u32);
     for (n, v) in [
         (w!("Position"), s.bottom_right),

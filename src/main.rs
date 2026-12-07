@@ -15,6 +15,7 @@ mod input;
 mod install;
 mod lyrics;
 mod media;
+mod notifs;
 mod overlay;
 mod settings_win;
 mod state;

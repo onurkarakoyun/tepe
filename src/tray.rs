@@ -105,6 +105,12 @@ pub fn balloon(h: HWND, title: &str, text: &str) {
     }
 }
 
+/// A notification that also lands in the Bildirimler tab, with what a click opens.
+pub fn notify_with(h: HWND, title: &str, text: &str, icon: crate::notifs::Icon, link: Option<String>) {
+    crate::notifs::push(icon, title, text, link);
+    notify(h, title, text);
+}
+
 /// A plain notification (no warning sign), e.g. a goal.
 pub fn notify(h: HWND, title: &str, text: &str) {
     let mut n = nid(h);

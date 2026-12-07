@@ -100,6 +100,13 @@ pub struct GoalFx {
 }
 
 pub static GOAL_FX: Mutex<Option<GoalFx>> = Mutex::new(None);
+
+/// A sample goal, to see the effect (settings › Futbol).
+pub fn demo_goal() {
+    *GOAL_FX.lock().unwrap() = Some(GoalFx { home: "AEK".into(), away: "GS".into(), hs: 0, aws: 1, home_scored: false, at: Instant::now() });
+    crate::notifs::push(crate::notifs::Icon::Goal, "⚽ GOL! Galatasaray (örnek)", "AEK Athens 0-1 Galatasaray   23'", None);
+    state::post(state::WM_APP_UPDATE);
+}
 pub const GOAL_FX_SECS: f32 = 8.0;
 
 #[derive(Clone)]
@@ -268,13 +275,14 @@ fn announce(old: &HashMap<String, Match>, m: &Match, all_goals: bool) {
     let line = format!("{} {}-{} {}", m.home, m.hs, m.aws, m.away);
     let h = state::overlay();
     let follow = m.fav || all_goals;
+    let link = Some(format!("match:{}", m.id));
     // cards and penalties that are new since the last look
     for ev in m.events.iter().filter(|e| !o.events.contains(e)) {
         let team = if ev.home { &m.home } else { &m.away };
         let who = if ev.player.is_empty() { team.clone() } else { format!("{} ({team})", ev.player) };
         match ev.kind {
-            Kind::Red if follow => crate::tray::notify(h, &format!("🟥 Kırmızı kart {}", ev.min), &format!("{who}\n{line}")),
-            Kind::PenMiss if follow => crate::tray::notify(h, &format!("Penaltı kaçtı {}", ev.min), &format!("{who}\n{line}")),
+            Kind::Red if follow => crate::tray::notify_with(h, &format!("Kırmızı kart {}", ev.min), &format!("{who}\n{line}"), crate::notifs::Icon::Red, link.clone()),
+            Kind::PenMiss if follow => crate::tray::notify_with(h, &format!("Penaltı kaçtı {}", ev.min), &format!("{who}\n{line}"), crate::notifs::Icon::Match, link.clone()),
             _ => {}
         }
     }
@@ -283,7 +291,7 @@ fn announce(old: &HashMap<String, Match>, m: &Match, all_goals: bool) {
         let who = if home_scored { &m.home } else { &m.away };
         let scorer = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| e.player.clone()).unwrap_or_default();
         let extra = if scorer.is_empty() { String::new() } else { format!("  ·  {scorer}") };
-        crate::tray::notify(h, &format!("⚽ GOL! {who}"), &format!("{line}   {}{extra}", m.clock));
+        crate::tray::notify_with(h, &format!("⚽ GOL! {who}"), &format!("{line}   {}{extra}", m.clock), crate::notifs::Icon::Goal, link.clone());
         *GOAL_FX.lock().unwrap() = Some(GoalFx {
             home: m.home_abbr.clone(),
             away: m.away_abbr.clone(),
@@ -294,9 +302,9 @@ fn announce(old: &HashMap<String, Match>, m: &Match, all_goals: bool) {
         });
         state::post(state::WM_APP_UPDATE);
     } else if m.fav && o.phase == Phase::Pre && m.phase == Phase::Live {
-        crate::tray::notify(h, "Maç başladı", &format!("{} - {}", m.home, m.away));
+        crate::tray::notify_with(h, "Maç başladı", &format!("{} - {}", m.home, m.away), crate::notifs::Icon::Match, link.clone());
     } else if m.fav && o.phase == Phase::Live && m.phase == Phase::Done {
-        crate::tray::notify(h, "Maç bitti", &line);
+        crate::tray::notify_with(h, "Maç bitti", &line, crate::notifs::Icon::Match, link);
     }
 }
 
@@ -309,6 +317,7 @@ pub fn spawn() {
         loop {
             let set = state::settings();
             let mut live = false;
+            let mut soon = false;
             if set.leagues != 0 || !teams().is_empty() {
                 let favs = teams();
                 let mut all = Vec::new();
@@ -328,8 +337,10 @@ pub fn spawn() {
                     }
                 }
                 live = all.iter().any(|m| m.phase == Phase::Live);
+                check_lineups(&all);
+                let (today, now) = extras::today();
+                soon = all.iter().any(|m| m.fav && m.phase == Phase::Pre && (m.day * 1440 + m.min as i64) - (today * 1440 + now as i64) < 90);
                 seen = all.iter().map(|m| (m.id.clone(), m.clone())).collect();
-                let (today, _) = extras::today();
                 // today's and live ones first, then the rest by kick-off
                 all.sort_by_key(|m| {
                     let rank = match m.phase {
@@ -347,7 +358,7 @@ pub fn spawn() {
                 *MATCHES.lock().unwrap() = Some(Vec::new());
             }
             // ESPN updates within seconds; look often while a match is on
-            let wait = if live { 20 } else { 300 };
+            let wait = if live { 20 } else if soon { 60 } else { 300 };
             if rx.recv_timeout(Duration::from_secs(wait)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) {
                 return;
             }
@@ -431,8 +442,23 @@ pub struct Stat {
 }
 
 #[derive(Clone)]
+pub struct Player {
+    pub num: String,
+    pub name: String,
+}
+
+/// A starting eleven, as lines from the goalkeeper forward; each line
+/// runs from the side's left to its right.
+#[derive(Clone)]
+pub struct Lineup {
+    pub formation: String,
+    pub lines: Vec<Vec<Player>>,
+}
+
+#[derive(Clone)]
 pub struct Detail {
-    pub league: usize,
+    /// "Trendyol Süper Lig"
+    pub comp: String,
     pub home: (String, String),
     pub away: (String, String),
     pub hs: i32,
@@ -441,22 +467,25 @@ pub struct Detail {
     pub clock: String,
     pub events: Vec<Ev>,
     pub stats: Vec<Stat>,
+    pub lineups: Option<(Lineup, Lineup)>,
 }
 
 #[derive(Clone)]
 pub struct Game {
+    pub id: String,
     pub day: i64,
     pub min: i32,
     pub opp: String,
+    pub opp_id: String,
     pub at_home: bool,
+    /// competition tag: "SL", "ŞL", "Kupa"…
+    pub comp: String,
     /// goals for and against, when played
     pub score: Option<(i32, i32)>,
 }
 
 #[derive(Clone)]
 pub struct Team {
-    pub league: usize,
-    pub name: String,
     pub results: Vec<Game>,
     pub fixtures: Vec<Game>,
 }
@@ -465,7 +494,7 @@ pub struct Team {
 pub static DETAIL: Mutex<Option<Result<Detail, String>>> = Mutex::new(None);
 pub static TEAM: Mutex<Option<Result<Team, String>>> = Mutex::new(None);
 /// the match the island is showing, kept fresh while it is live
-static WATCH: Mutex<Option<(usize, String)>> = Mutex::new(None);
+static WATCH: Mutex<Option<String>> = Mutex::new(None);
 
 fn get(path: &str) -> Result<Value, String> {
     let (status, body) = crate::http::request("GET", "site.api.espn.com", path, "", &[]).map_err(|_| "Bağlantı yok".to_string())?;
@@ -486,8 +515,71 @@ const STATS: [(&str, &str); 8] = [
     ("saves", "Kurtarış"),
 ];
 
-fn fetch_detail(league: usize, id: &str) -> Result<Detail, String> {
-    let v = get(&format!("/apis/site/v2/sports/soccer/{}/summary?event={id}", LEAGUES[league].0))?;
+/// Where a position sits: (line from the goal forward, side 0 left .. 2 right).
+fn place(pos: &str) -> (u8, u8) {
+    let p = pos.to_uppercase();
+    let line = match p.as_str() {
+        "G" | "GK" => 0,
+        s if s.starts_with("DM") => 2,
+        s if s.starts_with("AM") => 4,
+        s if s.starts_with("CD") || s.ends_with('B') || s == "D" || s == "SW" => 1,
+        s if s.starts_with('F') || s.starts_with("CF") || s == "LF" || s == "RF" || s == "S" || s == "LW" || s == "RW" => 5,
+        _ => 3,
+    };
+    let side = if p.ends_with("-L") || (p.starts_with('L') && p.len() <= 3) {
+        0
+    } else if p.ends_with("-R") || (p.starts_with('R') && p.len() <= 3) {
+        2
+    } else {
+        1
+    };
+    (line, side)
+}
+
+fn lineup(r: &Value) -> Option<Lineup> {
+    let formation = r["formation"].as_str().unwrap_or("").to_string();
+    let mut xi: Vec<((u8, u8), Player)> = r["roster"]
+        .as_array()?
+        .iter()
+        .filter(|p| p["starter"].as_bool() == Some(true))
+        .map(|p| {
+            let full = p["athlete"]["displayName"].as_str().unwrap_or("?");
+            // "Baris Alper Yilmaz" -> "Yilmaz"
+            let name = full.rsplit(' ').next().unwrap_or(full).to_string();
+            (place(p["position"]["abbreviation"].as_str().unwrap_or("")), Player { num: p["jersey"].as_str().unwrap_or("").to_string(), name })
+        })
+        .collect();
+    if xi.len() < 11 {
+        return None;
+    }
+    xi.sort_by_key(|(pl, _)| *pl);
+    let counts: Vec<usize> = formation.split('-').filter_map(|n| n.parse().ok()).collect();
+    let mut lines: Vec<Vec<((u8, u8), Player)>> = vec![vec![xi.remove(0)]];
+    if counts.iter().sum::<usize>() == xi.len() {
+        for n in counts {
+            lines.push(xi.drain(..n).collect());
+        }
+    } else {
+        // no usable formation: one line per kind of position
+        for p in xi {
+            match lines.last_mut() {
+                Some(l) if l[0].0 .0 == p.0 .0 && l[0].0 .0 != 0 => l.push(p),
+                _ => lines.push(vec![p]),
+            }
+        }
+    }
+    let lines = lines
+        .into_iter()
+        .map(|mut l| {
+            l.sort_by_key(|(pl, _)| pl.1);
+            l.into_iter().map(|(_, p)| p).collect()
+        })
+        .collect();
+    Some(Lineup { formation, lines })
+}
+
+fn fetch_detail(id: &str) -> Result<Detail, String> {
+    let v = get(&format!("/apis/site/v2/sports/soccer/all/summary?event={id}"))?;
     let comp = &v["header"]["competitions"][0];
     let teams = comp["competitors"].as_array().ok_or("Maç bulunamadı")?;
     let side = |w: &str| teams.iter().find(|t| t["homeAway"] == w);
@@ -516,6 +608,7 @@ fn fetch_detail(league: usize, id: &str) -> Result<Detail, String> {
         }
     };
     let hid = nm(h).0;
+    let aid = nm(a).0;
     let events = v["keyEvents"]
         .as_array()
         .map(|es| {
@@ -541,7 +634,6 @@ fn fetch_detail(league: usize, id: &str) -> Result<Detail, String> {
                 .as_str()
                 .map(str::to_string)
         };
-        let aid = nm(a).0;
         for (key, label) in STATS {
             let (Some(hv), Some(av)) = (of(&hid, key), of(&aid, key)) else { continue };
             let (x, y) = (hv.parse::<f32>().unwrap_or(0.0), av.parse::<f32>().unwrap_or(0.0));
@@ -554,27 +646,35 @@ fn fetch_detail(league: usize, id: &str) -> Result<Detail, String> {
             });
         }
     }
-    Ok(Detail { league, home: nm(h), away: nm(a), hs: sc(h), aws: sc(a), phase, clock, events, stats })
+    let roster = |tid: &str| v["rosters"].as_array()?.iter().find(|r| r["team"]["id"].as_str() == Some(tid)).and_then(lineup);
+    let lineups = roster(&hid).zip(roster(&aid));
+    let comp_name = v["header"]["league"]["name"].as_str().unwrap_or("").to_string();
+    Ok(Detail { comp: comp_name, home: nm(h), away: nm(a), hs: sc(h), aws: sc(a), phase, clock, events, stats, lineups })
 }
 
-/// Opens a match: loads it now and keeps it fresh every 30 s while it is live.
-pub fn open_match(league: usize, id: &str) {
+/// Opens a match: loads it now and keeps it fresh every 15 s while it is live
+/// (and every minute before kick-off, for the line-ups).
+pub fn open_match(id: &str) {
     *DETAIL.lock().unwrap() = None;
-    *WATCH.lock().unwrap() = Some((league, id.to_string()));
+    *WATCH.lock().unwrap() = Some(id.to_string());
     let id = id.to_string();
     std::thread::spawn(move || loop {
-        let r = fetch_detail(league, &id);
-        let live = matches!(&r, Ok(d) if d.phase == Phase::Live);
-        if WATCH.lock().unwrap().as_ref() != Some(&(league, id.clone())) {
+        let r = fetch_detail(&id);
+        let wait = match &r {
+            Ok(d) if d.phase == Phase::Live => 15,
+            Ok(d) if d.phase == Phase::Pre && d.lineups.is_none() => 60,
+            _ => 0,
+        };
+        if WATCH.lock().unwrap().as_deref() != Some(id.as_str()) {
             return;
         }
         *DETAIL.lock().unwrap() = Some(r);
         state::post(state::WM_APP_UPDATE);
-        if !live {
+        if wait == 0 {
             return;
         }
-        std::thread::sleep(Duration::from_secs(15));
-        if WATCH.lock().unwrap().as_ref() != Some(&(league, id.clone())) {
+        std::thread::sleep(Duration::from_secs(wait));
+        if WATCH.lock().unwrap().as_deref() != Some(id.as_str()) {
             return;
         }
     });
@@ -582,6 +682,20 @@ pub fn open_match(league: usize, id: &str) {
 
 pub fn close_match() {
     *WATCH.lock().unwrap() = None;
+}
+
+/// A short tag for a competition: ours if we know it, else from its name.
+fn comp_tag(slug: &str, name: &str) -> String {
+    if let Some(l) = LEAGUES.iter().find(|l| l.0 == slug) {
+        return l.2.to_string();
+    }
+    if slug.contains("friendly") {
+        "Hz".into()
+    } else if slug.contains("cup") || slug.contains("fa") && slug.contains("cup") {
+        "Kupa".into()
+    } else {
+        name.split_whitespace().filter_map(|w| w.chars().next()).take(3).collect::<String>().to_uppercase()
+    }
 }
 
 fn games(v: &Value, tid: &str) -> Vec<Game> {
@@ -597,37 +711,65 @@ fn games(v: &Value, tid: &str) -> Vec<Game> {
         let goals = |c: &Value| c["score"]["displayValue"].as_str().or(c["score"].as_str()).and_then(|s| s.parse().ok());
         let score = if done { goals(me).zip(goals(opp)) } else { None };
         out.push(Game {
+            id: e["id"].as_str().unwrap_or("").to_string(),
             day,
             min,
             opp: opp["team"]["shortDisplayName"].as_str().or(opp["team"]["displayName"].as_str()).unwrap_or("?").to_string(),
+            opp_id: opp["team"]["id"].as_str().unwrap_or("").to_string(),
             at_home: me["homeAway"] == "home",
+            comp: comp_tag(e["league"]["slug"].as_str().unwrap_or(""), e["league"]["name"].as_str().unwrap_or("")),
             score,
         });
     }
     out
 }
 
-/// Opens a team: its latest results and next matches in that competition.
-pub fn open_team(league: usize, tid: &str, name: &str) {
+/// Opens a team: its results and next matches in every competition.
+pub fn open_team(tid: &str, name: &str) {
     *TEAM.lock().unwrap() = None;
-    let (tid, name) = (tid.to_string(), name.to_string());
+    let tid = tid.to_string();
+    let _ = name;
     std::thread::spawn(move || {
-        let base = format!("/apis/site/v2/sports/soccer/{}/teams/{tid}/schedule", LEAGUES[league].0);
+        let base = format!("/apis/site/v2/sports/soccer/all/teams/{tid}/schedule");
         let r = (|| {
             let mut results = games(&get(&base)?, &tid);
             results.retain(|g| g.score.is_some());
             results.sort_by_key(|g| -(g.day * 1440 + g.min as i64));
-            results.truncate(5);
+            results.truncate(20);
             let mut fixtures = games(&get(&format!("{base}?fixture=true"))?, &tid);
             fixtures.sort_by_key(|g| g.day * 1440 + g.min as i64);
-            fixtures.truncate(5);
-            Ok(Team { league, name: name.clone(), results, fixtures })
+            fixtures.truncate(20);
+            Ok(Team { results, fixtures })
         })();
         *TEAM.lock().unwrap() = Some(r);
         state::post(state::WM_APP_UPDATE);
     });
 }
 
+/// Line-ups of the followed teams' next matches, once they are out.
+static LINEUP_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn check_lineups(ms: &[Match]) {
+    let (today, now) = extras::today();
+    let now = today * 1440 + now as i64;
+    for m in ms.iter().filter(|m| m.fav && m.phase == Phase::Pre) {
+        let ko = m.day * 1440 + m.min as i64;
+        if ko - now > 80 || LINEUP_SEEN.lock().unwrap().contains(&m.id) {
+            continue;
+        }
+        let Ok(d) = fetch_detail(&m.id) else { continue };
+        if let Some((h, a)) = &d.lineups {
+            LINEUP_SEEN.lock().unwrap().push(m.id.clone());
+            crate::tray::notify_with(
+                state::overlay(),
+                "İlk 11'ler açıklandı",
+                &format!("{} ({}) - {} ({})  ·  {:02}:{:02}", m.home, h.formation, m.away, a.formation, m.min / 60, m.min % 60),
+                crate::notifs::Icon::Lineup,
+                Some(format!("lineup:{}", m.id)),
+            );
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

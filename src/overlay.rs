@@ -70,6 +70,8 @@ const T_POLL: usize = 7;
 const T_TIMER: usize = 8;
 const T_FLASH: usize = 9;
 const T_GOAL: usize = 10;
+/// TEPE_PREVIEW=match|team|lineup: the page to open once the scores are in
+static PREVIEW_FB: std::sync::Mutex<Option<FbPage>> = std::sync::Mutex::new(None);
 const HOTKEY_ASK: i32 = 1;
 const HOTKEY_TALK: i32 = 2;
 /// Ctrl+Alt + key: the tools
@@ -178,8 +180,16 @@ enum Tab {
     Notes,
     Tools,
     Football,
+    Notifs,
     System,
     Devices,
+}
+
+/// Where the Futbol tab has been, so the back button retraces it.
+#[derive(Clone, PartialEq)]
+enum FbPage {
+    Match(String),
+    Team(String, String),
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +226,12 @@ enum Hit {
     FbMatch(usize),
     FbTeam(bool),
     FbBack,
+    /// a game on a team's page: (results column, index)
+    FbGame(bool, usize),
+    /// the match page's sub-tab: 0 summary, 1 line-ups
+    FbSub(u8),
+    NotifOpen(usize),
+    NotifClear,
 }
 
 struct Ui {
@@ -260,8 +276,9 @@ struct Ui {
     pin_open: bool,
     /// Araçlar: 0 tiles, 1 mixer, 2 games, 3 AI actions
     tool_view: u8,
-    /// Futbol: 0 list, 1 a match, 2 a team
-    fb_view: u8,
+    /// Futbol: the pages opened from the list, and the match page's sub-tab
+    fb_nav: Vec<FbPage>,
+    fb_sub: u8,
     /// Nova's chat length and error last seen, to tell a new answer from other news
     gem_seen: (usize, bool),
     cal_sel: Option<i64>,
@@ -308,7 +325,8 @@ impl Default for Ui {
             cal_off: 0,
             pin_open: false,
             tool_view: 0,
-            fb_view: 0,
+            fb_nav: Vec::new(),
+            fb_sub: 0,
             gem_seen: (0, false),
             cal_sel: None,
             drag_val: 0.0,
@@ -1014,7 +1032,7 @@ fn greeting(hour: u16) -> &'static str {
     }
 }
 
-const TABS: [(Tab, &str, &str, bool); 12] = [
+const TABS: [(Tab, &str, &str, bool); 13] = [
     (Tab::Home, ICON_HOME, "Genel", false),
     (Tab::Music, ICON_MUSIC, "Müzik", false),
     (Tab::Claude, SYM_CLAUDE, "Claude", true),
@@ -1025,6 +1043,7 @@ const TABS: [(Tab, &str, &str, bool); 12] = [
     (Tab::Notes, "\u{E70B}", "Notlar", false),
     (Tab::Tools, "\u{E90F}", "Araçlar", false),
     (Tab::Football, "\u{26BD}", "Futbol", true),
+    (Tab::Notifs, "\u{EA8F}", "Bildirim", false),
     (Tab::System, ICON_SYS, "Sistem", false),
     (Tab::Devices, ICON_DEVICES, "Cihazlar", false),
 ];
@@ -1293,10 +1312,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
         // tabs share the room between mic and gear; the open one widens
         let sel_extra = c.measure(TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.2), &f.title) + si(14);
         let room = gear_x - si(10) - x;
-        let iw = ((room - sel_extra) / TABS.len() as i32).min(si(44));
-        let used = iw * TABS.len() as i32 + sel_extra;
+        // the ones taken away in the settings stay away (Genel and the open one never)
+        let shown: Vec<_> = TABS.iter().enumerate().filter(|(i, t)| t.0 == Tab::Home || t.0 == tab || e.set.tabs_hidden & (1 << i) == 0).map(|(_, t)| *t).collect();
+        let iw = ((room - sel_extra) / shown.len() as i32).min(si(44));
+        let used = iw * shown.len() as i32 + sel_extra;
         x += (room - used) / 2;
-        for (tb, icon, name, sym) in TABS {
+        for (tb, icon, name, sym) in shown {
             let sel = tb == tab;
             let w = iw + if sel { sel_extra } else { 0 };
             let font = if sym { &f.sym } else { &f.icon };
@@ -1314,6 +1335,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
             let dot = match tb {
                 Tab::Claude => rim,
                 Tab::Gemini if gemini::CHAT.lock().unwrap().status == Status::Waiting => Some(0x6C8CFF),
+                Tab::Notifs if crate::notifs::UNREAD.load(Ordering::Relaxed) > 0 => Some(0xFF6B6B),
                 _ => None,
             };
             if let (Some(d), false) = (dot, sel) {
@@ -1335,52 +1357,93 @@ fn render_island(h: HWND, e: &Env) -> bool {
         match tab {
             Tab::Home => {
                 c.text(ml, mt, mw, si(24), greeting(lt.wHour), &f.title_big, WHITE, ae, Align::Left);
-                let ch1 = si(56);
-                let y1 = mt + si(30);
-                card(&mut c, ml, y1, mw, ch1, sf(14.0), ae);
-                match &media {
-                    Some(md) => {
-                        let cs = ch1 - si(16);
-                        draw_cover(&mut c, cover.as_deref(), (ml + si(8)) as f32, (y1 + si(8)) as f32, cs as f32, sf(8.0), false, &f.icon, ae);
-                        let tx = ml + si(8) + cs + si(10);
-                        let bw = si(32);
-                        let tw2 = mr - si(10) - bw - si(8) - tx;
-                        scroll_text(&mut c, tx, y1 + si(9), tw2, si(20), &md.title, &f.title, WHITE, ae, e.dpi);
-                        scroll_text(&mut c, tx, y1 + si(28), tw2, si(18), &md.artist, &f.sub, WHITE, ae * 0.6, e.dpi);
-                        let bx = mr - si(10) - bw;
-                        let byy = y1 + (ch1 - bw) / 2;
-                        c.fill_rrect(bx as f32, byy as f32, bw as f32, bw as f32, bw as f32 / 2.0, WHITE, 0.12 * ae);
-                        let g = if md.playing { ICON_PAUSE } else { ICON_PLAY };
-                        c.text(bx, byy, bw, bw, g, &f.icon, WHITE, ae, Align::Center);
-                        hits.push((RECT { left: bx, top: byy, right: bx + bw, bottom: byy + bw }, Hit::Media(Cmd::Toggle)));
+                // the cards picked in the settings: a full one takes a row, halves pair up
+                let size = |i: usize| (e.set.home_sizes >> (2 * i)) & 3;
+                let mut rows: Vec<Vec<usize>> = Vec::new();
+                let mut open_half: Option<usize> = None;
+                for i in (0..HOME_WIDGETS.len()).filter(|&i| size(i) > 0) {
+                    if size(i) >= 2 {
+                        rows.push(vec![i]);
+                    } else if let Some(r) = open_half.take() {
+                        rows[r].push(i);
+                    } else {
+                        open_half = Some(rows.len());
+                        rows.push(vec![i]);
                     }
-                    None => c.text(ml, y1, mw, ch1, "Şu an bir şey çalmıyor", &f.sub, WHITE, ae * 0.5, Align::Center),
                 }
-                // two half cards: Claude and Nova
-                let y2 = y1 + ch1 + si(8);
-                let h2 = mb - y2;
-                let half = (mw - si(8)) / 2;
-                card(&mut c, ml, y2, half, h2, sf(14.0), ae);
-                let (st, line) = match headline(&sessions).or(sessions.first()) {
-                    Some(s) => (s.state, s.project.clone()),
-                    None if claude::hooks_installed() => (CState::Idle, "Boşta".into()),
-                    None => (CState::Idle, "Bağlı değil".into()),
-                };
-                draw_orb(&mut c, (ml + si(12)) as f32, (y2 + (h2 - si(14)) / 2) as f32, sf(14.0), st, ae, &f.small);
-                c.text(ml + si(34), y2 + si(2), half - si(42), h2 / 2, "Claude", &f.small, WHITE, ae * 0.5, Align::Left);
-                c.text(ml + si(34), y2 + h2 / 2 - si(3), half - si(42), h2 / 2, &line, &f.title, WHITE, ae, Align::Left);
-                hits.push((RECT { left: ml, top: y2, right: ml + half, bottom: y2 + h2 }, Hit::Tab(Tab::Claude)));
-                let nx = ml + half + si(8);
-                card(&mut c, nx, y2, half, h2, sf(14.0), ae);
-                c.text(nx + si(12), y2, si(20), h2, SYM_GEMINI, &f.sym, BLUE, ae, Align::Left);
-                let (t1, t2) = if gemini::has_key() { ("Nova'ya sor", "Ctrl+Alt+G / Space") } else { ("Nova", "Gemini'yi bağla") };
-                c.text(nx + si(34), y2 + si(2), half - si(42), h2 / 2, t2, &f.small, WHITE, ae * 0.5, Align::Left);
-                c.text(nx + si(34), y2 + h2 / 2 - si(3), half - si(42), h2 / 2, t1, &f.title, WHITE, ae, Align::Left);
-                let hr = RECT { left: nx, top: y2, right: nx + half, bottom: y2 + h2 };
-                hits.push((hr, if gemini::has_key() { Hit::Ask } else { Hit::Settings }));
-                UI.with(|u| u.borrow_mut().ask_rect = hr);
-            }
-            Tab::Music => match &media {
+                let top = mt + si(30);
+                let gap = si(8);
+                if rows.is_empty() {
+                    c.text(ml, top, mw, si(20), "Kart yok · Ayarlar › Ana sayfa'dan ekle", &f.sub, WHITE, ae * 0.5, Align::Left);
+                }
+                let vis = rows.len().clamp(1, 3);
+                let rh = (mb - top - gap * (vis as i32 - 1)) / vis as i32;
+                let start = UI.with(|u| u.borrow().list_scroll).min(rows.len().saturating_sub(vis));
+                UI.with(|u| u.borrow_mut().list_len = rows.len().saturating_sub(vis));
+                let half = (mw - gap) / 2;
+                for (ri, row) in rows.iter().enumerate().skip(start).take(vis) {
+                    let y = top + (ri - start) as i32 * (rh + gap);
+                    for (k, &wi) in row.iter().enumerate() {
+                        let w = if size(wi) >= 2 { mw } else { half };
+                        let x = ml + k as i32 * (half + gap);
+                        let (x, y, h) = (x, y, rh);
+                        card(&mut c, x, y, w, h, sf(14.0), ae);
+                        let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+                        match wi {
+                            0 => match &media {
+                                Some(md) => {
+                                    let cs = (h - si(16)).min(si(48));
+                                    draw_cover(&mut c, cover.as_deref(), (x + si(8)) as f32, (y + (h - cs) / 2) as f32, cs as f32, sf(8.0), false, &f.icon, ae);
+                                    let tx = x + si(8) + cs + si(10);
+                                    let bw = si(32);
+                                    let room2 = w >= si(220);
+                                    let tw2 = x + w - si(10) - if room2 { bw + si(8) } else { 0 } - tx;
+                                    scroll_text(&mut c, tx, y + h / 2 - si(19), tw2, si(20), &md.title, &f.title, WHITE, ae, e.dpi);
+                                    scroll_text(&mut c, tx, y + h / 2, tw2, si(18), &md.artist, &f.sub, WHITE, ae * 0.6, e.dpi);
+                                    if room2 {
+                                        let bx = x + w - si(10) - bw;
+                                        let byy = y + (h - bw) / 2;
+                                        c.fill_rrect(bx as f32, byy as f32, bw as f32, bw as f32, bw as f32 / 2.0, WHITE, 0.12 * ae);
+                                        let g = if md.playing { ICON_PAUSE } else { ICON_PLAY };
+                                        c.text(bx, byy, bw, bw, g, &f.icon, WHITE, ae, Align::Center);
+                                        hits.push((RECT { left: bx, top: byy, right: bx + bw, bottom: byy + bw }, Hit::Media(Cmd::Toggle)));
+                                    }
+                                    hits.push((r, Hit::Tab(Tab::Music)));
+                                }
+                                None => c.text(x, y, w, h, "Şu an bir şey çalmıyor", &f.sub, WHITE, ae * 0.5, Align::Center),
+                            },
+                            1 => {
+                                let (st, line) = match headline(&sessions).or(sessions.first()) {
+                                    Some(s) => (s.state, s.project.clone()),
+                                    None if claude::hooks_installed() => (CState::Idle, "Boşta".into()),
+                                    None => (CState::Idle, "Bağlı değil".into()),
+                                };
+                                draw_orb(&mut c, (x + si(12)) as f32, (y + (h - si(14)) / 2) as f32, sf(14.0), st, ae, &f.small);
+                                let us = crate::usage::USAGE.lock().unwrap().clone();
+                                let lim = if us.ready { format!("Claude · 5 sa %{:.0}", us.window_pct * 100.0) } else { "Claude".into() };
+                                mini_text(&mut c, &f, x + si(34), y, w - si(42), h, &lim, &line, ae, e.dpi);
+                                hits.push((r, Hit::Tab(Tab::Claude)));
+                            }
+                            2 => {
+                                c.text(x + si(12), y, si(20), h, SYM_GEMINI, &f.sym, BLUE, ae, Align::Left);
+                                let (t1, t2) = if gemini::has_key() { ("Nova'ya sor", "Ctrl+Alt+G / Space") } else { ("Nova", "Gemini'yi bağla") };
+                                mini_text(&mut c, &f, x + si(34), y, w - si(42), h, t2, t1, ae, e.dpi);
+                                hits.push((r, if gemini::has_key() { Hit::Ask } else { Hit::Settings }));
+                                UI.with(|u| u.borrow_mut().ask_rect = r);
+                            }
+                            _ => {
+                                // the small info cards: icon, a label and one line
+                                let (icon, col, label, line, go) = home_info(wi, &batts);
+                                c.text(x + si(10), y, si(22), h, icon, &f.icon, col, ae, Align::Center);
+                                mini_text(&mut c, &f, x + si(38), y, w - si(46), h, &label, &line, ae, e.dpi);
+                                if let Some(tb) = go {
+                                    hits.push((r, Hit::Tab(tb)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }            Tab::Music => match &media {
                 None => c.text(ml, mt, mw, mh, "Şu an bir şey çalmıyor", &f.sub, WHITE, ae * 0.5, Align::Center),
                 Some(md) => {
                     let cs = si(84);
@@ -1848,7 +1911,55 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     }
                 }
             }
-            Tab::Football if UI.with(|u| u.borrow().fb_view) > 0 => {
+            Tab::Notifs => {
+                crate::notifs::seen();
+                let ns: Vec<_> = crate::notifs::NOTIFS.lock().unwrap().iter().cloned().collect();
+                if ns.is_empty() {
+                    c.text(ml, mt + si(24), mw, si(22), "Bildirim yok", &f.title, WHITE, ae * 0.85, Align::Left);
+                    c.text(ml, mt + si(46), mw, si(18), "Goller, kartlar, ilk 11'ler, Claude ve sayaç burada birikir.", &f.sub, WHITE, ae * 0.5, Align::Left);
+                } else {
+                    let rh = si(36);
+                    let per = ((mh + si(4)) / rh).max(1) as usize;
+                    let start = UI.with(|u| u.borrow().list_scroll).min(ns.len().saturating_sub(per));
+                    UI.with(|u| u.borrow_mut().list_len = ns.len().saturating_sub(per));
+                    let now = crate::usage::now_unix();
+                    for (i, n) in ns.iter().enumerate().skip(start).take(per) {
+                        let y = mt + (i - start) as i32 * rh;
+                        let hgt = rh - si(4);
+                        card(&mut c, ml, y, mw - si(70), hgt, sf(8.0), ae);
+                        use crate::notifs::Icon;
+                        let (g, col, font) = match n.icon {
+                            Icon::Goal => ("\u{26BD}", 0x5BD68A, &f.sym),
+                            Icon::Red => ("", 0xFF4D4D, &f.sym),
+                            Icon::Match => ("\u{26BD}", WHITE, &f.sym),
+                            Icon::Lineup => ("\u{E716}", 0x7FB8FF, &f.small_icon),
+                            Icon::Claude => (SYM_CLAUDE, 0xE8916A, &f.sym),
+                            Icon::Battery => ("\u{E850}", 0xF5B83B, &f.small_icon),
+                            Icon::Timer => ("\u{E916}", 0xF7B08C, &f.small_icon),
+                        };
+                        if g.is_empty() {
+                            c.fill_rrect((ml + si(12)) as f32, (y + hgt / 2 - si(6)) as f32, sf(9.0), sf(12.0), sf(2.0), col, ae);
+                        } else {
+                            c.text(ml + si(6), y, si(22), hgt, g, font, col, ae, Align::Center);
+                        }
+                        let tx = ml + si(34);
+                        let tw = mw - si(70) - si(40) - si(34);
+                        c.text(tx, y + si(2), tw, si(16), &n.title, &f.title, WHITE, ae, Align::Left);
+                        c.text(tx, y + si(17), tw, si(14), &n.body.replace('\n', "  ·  "), &f.small, WHITE, ae * 0.55, Align::Left);
+                        let ago = now - n.at;
+                        let when = if ago < 60 { "şimdi".to_string() } else if ago < 3600 { format!("{} dk", ago / 60) } else { clock_at(n.at) };
+                        c.text(ml + mw - si(70) - si(48), y, si(40), hgt, &when, &f.small, WHITE, ae * 0.45, Align::Right);
+                        if n.link.is_some() {
+                            hits.push((RECT { left: ml, top: y, right: ml + mw - si(70), bottom: y + hgt }, Hit::NotifOpen(i)));
+                        }
+                    }
+                    let (bw, bh3) = (si(62), si(26));
+                    c.fill_rrect((mr - bw) as f32, mt as f32, bw as f32, bh3 as f32, sf(13.0), WHITE, 0.1 * ae);
+                    c.text(mr - bw, mt, bw, bh3, "Temizle", &f.label, WHITE, ae * 0.85, Align::Center);
+                    hits.push((RECT { left: mr - bw, top: mt, right: mr, bottom: mt + bh3 }, Hit::NotifClear));
+                }
+            }
+            Tab::Football if UI.with(|u| !u.borrow().fb_nav.is_empty()) => {
                 draw_fb_detail(&mut c, &f, &mut hits, (ml, mt, mr, mb), ae, e.dpi);
             }
             Tab::Football => {
@@ -1866,66 +1977,104 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
                     }
                     Some(ms) => {
-                        // SofaScore-like cards, two per row: status on the left,
-                        // the two sides stacked with their crests, scores on the right
+                        // grouped by competition like SofaScore: a header, then
+                        // each match with the time on the left and the sides stacked
                         let (today, _) = extras::today();
-                        let gap = si(8);
-                        let cw2 = (mw - gap) / 2;
-                        let rh = si(44);
-                        let rows_vis = ((mh + gap) / (rh + gap)).max(1) as usize;
-                        let rows = ms.len().div_ceil(2);
-                        let start = UI.with(|u| u.borrow().list_scroll).min(rows.saturating_sub(rows_vis));
-                        UI.with(|u| u.borrow_mut().list_len = rows.saturating_sub(rows_vis));
                         let red = 0xFF4D4D;
-                        for (k, m) in ms.iter().enumerate().skip(start * 2).take(rows_vis * 2) {
-                            let col = (k % 2) as i32;
-                            let x = ml + col * (cw2 + gap);
-                            let y = mt + (k / 2 - start) as i32 * (rh + gap);
-                            card(&mut c, x, y, cw2, rh, sf(9.0), ae);
-                            if m.fav {
-                                c.fill_rrect((x + si(3)) as f32, (y + si(8)) as f32, sf(2.5), (rh - si(16)) as f32, sf(1.25), 0xF7B08C, ae);
-                            }
-                            // status column
-                            let sw = si(46);
-                            let (when, wc) = match m.phase {
-                                Phase::Live => (m.clock.clone(), red),
-                                Phase::Done => ("MS".to_string(), 0x9A9A9A),
-                                Phase::Pre if m.day == today => (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE),
-                                Phase::Pre if m.day == today + 1 => ("Yarın".to_string(), WHITE),
-                                Phase::Pre => {
-                                    let (_, mo, d) = extras::civil_from_days(m.day);
-                                    (format!("{d} {}", MONTHS[(mo as usize + 11) % 12]), WHITE)
-                                }
-                            };
-                            c.text(x + si(8), y + si(5), sw - si(8), si(16), &when, &f.label, wc, ae, Align::Center);
-                            let sub = if m.phase == Phase::Pre && m.day == today + 1 { format!("{:02}:{:02}", m.min / 60, m.min % 60) } else { LEAGUES[m.league].2.to_string() };
-                            c.text(x + si(8), y + si(22), sw - si(8), si(16), &sub, &f.small, WHITE, ae * 0.4, Align::Center);
-                            if m.phase == Phase::Live {
-                                c.fill_rrect((x + si(8)) as f32, (y + si(10)) as f32, sf(5.0), sf(5.0), sf(2.5), red, ae);
-                            }
-                            c.fill_rrect((x + sw + si(4)) as f32, (y + si(8)) as f32, sf(1.0), (rh - si(16)) as f32, 0.0, WHITE, 0.1 * ae);
-                            // the two sides
-                            let tx = x + sw + si(12);
-                            let scw = si(26);
-                            let nw = x + cw2 - si(10) - scw - (tx + si(20));
-                            let lh = si(18);
-                            for (row, (name, id, goals, other)) in [(&m.home, &m.home_id, m.hs, m.aws), (&m.away, &m.away_id, m.aws, m.hs)].into_iter().enumerate() {
-                                let ry = y + si(4) + row as i32 * (lh + si(1));
-                                match crate::football::logo(id) {
-                                    Some(lg) => c.image(&lg, tx as f32, (ry + si(2)) as f32, sf(14.0), 0.0, ae),
-                                    None => c.fill_rrect(tx as f32 + sf(2.0), (ry + si(4)) as f32, sf(10.0), sf(10.0), sf(5.0), WHITE, 0.15 * ae),
-                                }
-                                let lost = m.phase == Phase::Done && goals < other;
-                                let fw = if m.phase != Phase::Pre && goals > other { &f.title } else { &f.body };
-                                c.text(tx + si(20), ry, nw, lh, name, fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
-                                if m.phase != Phase::Pre {
-                                    let sc = if m.phase == Phase::Live { red } else { WHITE };
-                                    c.text(x + cw2 - si(10) - scw, ry, scw, lh, &goals.to_string(), &f.title, sc, ae * if lost { 0.55 } else { 1.0 }, Align::Right);
-                                }
-                            }
-                            hits.push((RECT { left: x, top: y, right: x + cw2, bottom: y + rh }, Hit::FbMatch(k)));
+                        enum Item<'a> {
+                            Head(usize, usize),
+                            Row(usize, &'a crate::football::Match),
                         }
-                    }
+                        let mut order: Vec<usize> = Vec::new();
+                        for m in &ms {
+                            if !order.contains(&m.league) {
+                                order.push(m.league);
+                            }
+                        }
+                        let mut items = Vec::new();
+                        for lg in order {
+                            let n = ms.iter().filter(|m| m.league == lg).count();
+                            items.push(Item::Head(lg, n));
+                            items.extend(ms.iter().enumerate().filter(|(_, m)| m.league == lg).map(|(i, m)| Item::Row(i, m)));
+                        }
+                        let (hh2, rh) = (si(20), si(38));
+                        let height = |it: &Item| if matches!(it, Item::Head(..)) { hh2 } else { rh };
+                        // how many items fit from each start, to know how far it scrolls
+                        let fits = |from: usize| {
+                            let mut y = 0;
+                            let mut n = 0;
+                            for it in &items[from..] {
+                                y += height(it);
+                                if y > mh + si(4) {
+                                    break;
+                                }
+                                n += 1;
+                            }
+                            n
+                        };
+                        let mut last = items.len();
+                        while last > 0 && fits(last - 1) + last - 1 >= items.len() {
+                            last -= 1;
+                        }
+                        let start = UI.with(|u| u.borrow().list_scroll).min(last);
+                        UI.with(|u| u.borrow_mut().list_len = last);
+                        let mut y = mt;
+                        for it in items.iter().skip(start) {
+                            if y + height(it) > mb + si(4) {
+                                break;
+                            }
+                            match it {
+                                Item::Head(lg, n) => {
+                                    c.fill_rrect(ml as f32, (y + si(5)) as f32, sf(3.0), sf(10.0), sf(1.5), 0xF7B08C, ae);
+                                    c.text(ml + si(9), y, mw / 2, hh2, LEAGUES[*lg].1, &f.label, WHITE, ae * 0.85, Align::Left);
+                                    c.text(mr - si(60), y, si(60), hh2, &format!("{n} maç"), &f.small, WHITE, ae * 0.35, Align::Right);
+                                }
+                                Item::Row(k, m) => {
+                                    card(&mut c, ml, y, mw, rh - si(3), sf(8.0), ae);
+                                    let hgt = rh - si(3);
+                                    // status column: time or minute, and what it means
+                                    let sw = si(50);
+                                    let (when, wc, sub) = match m.phase {
+                                        Phase::Live => (m.clock.clone(), red, "Canlı".to_string()),
+                                        Phase::Done => ("MS".to_string(), 0x9A9A9A, String::new()),
+                                        Phase::Pre if m.day == today => (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE, "Bugün".into()),
+                                        Phase::Pre if m.day == today + 1 => (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE, "Yarın".into()),
+                                        Phase::Pre => {
+                                            let (_, mo, d) = extras::civil_from_days(m.day);
+                                            (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE, format!("{d} {}", MONTHS[(mo as usize + 11) % 12]))
+                                        }
+                                    };
+                                    c.text(ml + si(6), y + si(3), sw, si(16), &when, &f.label, wc, ae, Align::Center);
+                                    c.text(ml + si(6), y + si(18), sw, si(14), &sub, &f.small, WHITE, ae * 0.4, Align::Center);
+                                    c.fill_rrect((ml + sw + si(10)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
+                                    let tx = ml + sw + si(20);
+                                    let scx = ml + mw * 11 / 20;
+                                    let lh = (hgt - si(4)) / 2;
+                                    for (row, (name, id, goals, other)) in [(&m.home, &m.home_id, m.hs, m.aws), (&m.away, &m.away_id, m.aws, m.hs)].into_iter().enumerate() {
+                                        let ry = y + si(2) + row as i32 * lh;
+                                        match crate::football::logo(id) {
+                                            Some(lg) => c.image(&lg, tx as f32, (ry + (lh - si(14)) / 2) as f32, sf(14.0), 0.0, ae),
+                                            None => c.fill_rrect(tx as f32 + sf(2.0), (ry + lh / 2 - si(5)) as f32, sf(10.0), sf(10.0), sf(5.0), WHITE, 0.15 * ae),
+                                        }
+                                        let lost = m.phase == Phase::Done && goals < other;
+                                        let fw = if m.phase != Phase::Pre && goals > other { &f.title } else { &f.body };
+                                        c.text(tx + si(20), ry, scx - tx - si(26), lh, name, fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
+                                        if m.phase != Phase::Pre {
+                                            let sc = if m.phase == Phase::Live { red } else { WHITE };
+                                            c.text(scx - si(24), ry, si(20), lh, &goals.to_string(), &f.title, sc, ae * if lost { 0.55 } else { 1.0 }, Align::Right);
+                                        }
+                                    }
+                                    // the right side: the latest goal, or the favourite's star
+                                    let ix = scx + si(12);
+                                    let info = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| format!("\u{26BD} {} {}", e.min, e.player.rsplit(' ').next().unwrap_or(""))).unwrap_or_default();
+                                    c.text(ix, y, mr - si(34) - ix, hgt, &info, &f.small, WHITE, ae * 0.55, Align::Left);
+                                    let star = if m.fav { "\u{E735}" } else { "\u{E734}" };
+                                    c.text(mr - si(30), y, si(24), hgt, star, &f.small_icon, if m.fav { 0xF7B08C } else { WHITE }, ae * if m.fav { 1.0 } else { 0.3 }, Align::Center);
+                                    hits.push((RECT { left: ml, top: y, right: mr, bottom: y + hgt }, Hit::FbMatch(*k)));
+                                }
+                            }
+                            y += height(it);
+                        }                    }
                 }
             }
             Tab::Tools => {
@@ -2077,7 +2226,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         ];
                         let hidden = e.set.tools_hidden;
                         let tiles: Vec<_> = tiles.into_iter().enumerate().filter(|(i, _)| hidden & (1 << i) == 0).map(|(_, t)| t).collect();
-                        let pages = tiles.len().div_ceil(8).max(1);
+                        let cols = e.set.tool_cols.clamp(3, 5) as i32;
+                        let per_page = cols as usize * 2;
+                        let pages = tiles.len().div_ceil(per_page).max(1);
                         let page = UI.with(|u| u.borrow().list_scroll).min(pages - 1);
                         UI.with(|u| u.borrow_mut().list_len = pages - 1);
                         if tiles.is_empty() {
@@ -2085,12 +2236,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         }
                         let gap = si(8);
                         let dots_w = si(14);
-                        let tw = (mw - dots_w - gap * 3) / 4;
+                        let tw = (mw - dots_w - gap * cols) / cols;
                         let th = (mh - gap) / 2;
-                        for (k, (icon, name, status, lit, act)) in tiles.iter().enumerate().skip(page * 8).take(8) {
-                            let i = (k - page * 8) as i32;
-                            let x = ml + (i % 4) * (tw + gap);
-                            let y = mt + (i / 4) * (th + gap);
+                        for (k, (icon, name, status, lit, act)) in tiles.iter().enumerate().skip(page * per_page).take(per_page) {
+                            let i = (k - page * per_page) as i32;
+                            let x = ml + (i % cols) * (tw + gap);
+                            let y = mt + (i / cols) * (th + gap);
                             let fill = if *lit { 0.16 } else { 0.07 };
                             c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, fill * ae);
                             let ic_col = if *lit { if *act == ToolAct::Memo { 0xFF6B6B } else { orange } } else { WHITE };
@@ -2180,7 +2331,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
     });
 
     // sample system usage only while someone looks at it
-    sysmon::WANT.store(ae > 0.0 && tab == Tab::System, Ordering::Relaxed);
+    let home_sys = tab == Tab::Home && (e.set.home_sizes >> (2 * 6)) & 3 != 0;
+    sysmon::WANT.store(ae > 0.0 && (tab == Tab::System || home_sys), Ordering::Relaxed);
     let want_audio = ae > 0.0;
     if want_audio && !audio::WANT.swap(true, Ordering::Relaxed) {
         audio::refresh();
@@ -2254,6 +2406,7 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
             None => ("—".into(), if extras::has_calendar() { "BOŞ".into() } else { "BAĞLI DEĞİL".into() }, grey),
         },
         Tab::Clipboard => (extras::CLIPS.lock().unwrap().len().to_string(), "KOPYA".into(), 0x7FB8FF),
+        Tab::Notifs => (crate::notifs::NOTIFS.lock().unwrap().len().to_string(), "BİLDİRİM".into(), 0xF7B08C),
         Tab::Notes => (extras::notes().len().to_string(), "NOT".into(), 0xF7B08C),
         Tab::Football => {
             use crate::football::Phase;
@@ -2639,6 +2792,7 @@ fn on_update(h: HWND) {
             if low && !seen {
                 u.alerted.push(b.name.clone());
                 tray::balloon(h, "Pil azaldı", &format!("{}: %{}", b.name, b.level.unwrap_or(0)));
+                crate::notifs::push(crate::notifs::Icon::Battery, "Pil azaldı", &format!("{}: %{}", b.name, b.level.unwrap_or(0)), None);
             } else if !low && seen && (b.charging || b.level.is_some_and(|l| l > 20)) {
                 u.alerted.retain(|k| *k != b.name);
             }
@@ -2651,8 +2805,14 @@ fn on_claude(h: HWND, json: &str) {
     UI.with(|u| u.borrow_mut().last_active = Instant::now());
     if state::settings().claude_alert && !state::paused() {
         match alert {
-            claude::Alert::Done { project, text } => tray::balloon(h, &format!("Claude bitirdi · {project}"), &text),
-            claude::Alert::Permission { project, text } => tray::balloon(h, &format!("Claude izin bekliyor · {project}"), &text),
+            claude::Alert::Done { project, text } => {
+                crate::notifs::push(crate::notifs::Icon::Claude, &format!("Claude bitirdi · {project}"), &text, None);
+                tray::balloon(h, &format!("Claude bitirdi · {project}"), &text)
+            }
+            claude::Alert::Permission { project, text } => {
+                crate::notifs::push(crate::notifs::Icon::Claude, &format!("Claude izin bekliyor · {project}"), &text, None);
+                tray::balloon(h, &format!("Claude izin bekliyor · {project}"), &text)
+            }
             claude::Alert::None => {}
         }
     }
@@ -2783,7 +2943,7 @@ fn tool(a: ToolAct, hotkey: bool) {
 
 /// Futbol's match and team pages, under a header with a back button.
 fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, mt, mr, mb): (i32, i32, i32, i32), ae: f32, dpi: u32) {
-    use crate::football::{Kind, Phase, LEAGUES};
+    use crate::football::{Kind, Phase};
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
     let mw = mr - ml;
@@ -2795,86 +2955,150 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     };
     let note = |c: &mut Canvas, s: &str| c.text(ml, mt, mw, mb - mt, s, &f.sub, WHITE, ae * 0.5, Align::Center);
     let orange = 0xF7B08C;
+    let blue = 0x7FB8FF;
     let red = 0xFF6B6B;
-    if UI.with(|u| u.borrow().fb_view) == 2 {
-        let team = crate::football::TEAM.lock().unwrap().clone();
+    let crest = |c: &mut Canvas, id: &str, x: i32, y: i32, s: f32| match crate::football::logo(id) {
+        Some(lg) => c.image(&lg, x as f32, y as f32, s, 0.0, ae),
+        None => c.fill_rrect(x as f32 + s * 0.15, y as f32 + s * 0.15, s * 0.7, s * 0.7, s * 0.35, WHITE, 0.15 * ae),
+    };
+    let (page, sub) = UI.with(|u| (u.borrow().fb_nav.last().cloned(), u.borrow().fb_sub));
+    if let Some(FbPage::Team(tid, tname)) = page {
         back(c, hits);
+        crest(c, &tid, ml + hh + si(8), mt + si(2), sf(20.0));
+        c.text(ml + hh + si(34), mt, mw / 2, hh, &tname, &f.title_big, WHITE, ae, Align::Left);
+        let team = crate::football::TEAM.lock().unwrap().clone();
         let t = match team {
             None => return note(c, "Takım yükleniyor…"),
             Some(Err(e)) => return note(c, &e),
             Some(Ok(t)) => t,
         };
-        c.text(ml + hh + si(10), mt, mw / 2, hh, &t.name, &f.title_big, WHITE, ae, Align::Left);
-        c.text(ml + mw / 2, mt, mw / 2, hh, LEAGUES[t.league].1, &f.small, WHITE, ae * 0.5, Align::Right);
-        let top = mt + si(34);
+        c.text(ml + mw / 2, mt, mw / 2, hh, "tüm turnuvalar · maça tıkla", &f.small, WHITE, ae * 0.4, Align::Right);
+        let top = mt + si(32);
         let cw = (mw - si(10)) / 2;
-        let rh = si(26);
+        let rh = si(24);
+        let per = ((mb - top - si(18)) / rh).max(1) as usize;
+        let more = t.results.len().max(t.fixtures.len()).saturating_sub(per);
+        let scroll = UI.with(|u| u.borrow().list_scroll).min(more);
+        UI.with(|u| u.borrow_mut().list_len = more);
         for (col, (title, games)) in [("Son maçlar", &t.results), ("Sıradaki maçlar", &t.fixtures)].into_iter().enumerate() {
             let x = ml + col as i32 * (cw + si(10));
-            c.text(x, top, cw, si(18), title, &f.label, WHITE, ae * 0.5, Align::Left);
+            c.text(x, top, cw, si(16), title, &f.label, WHITE, ae * 0.5, Align::Left);
             if games.is_empty() {
-                c.text(x, top + si(22), cw, si(20), "—", &f.sub, WHITE, ae * 0.4, Align::Left);
+                c.text(x, top + si(20), cw, si(20), "—", &f.sub, WHITE, ae * 0.4, Align::Left);
             }
-            for (i, g) in games.iter().enumerate() {
-                let y = top + si(22) + i as i32 * rh;
-                if y + rh > mb + si(4) {
-                    break;
-                }
-                card(c, x, y, cw, rh - si(4), sf(7.0), ae);
+            for (i, g) in games.iter().enumerate().skip(scroll.min(games.len().saturating_sub(per))).take(per) {
+                let k = i - scroll.min(games.len().saturating_sub(per));
+                let y = top + si(18) + k as i32 * rh;
+                card(c, x, y, cw, rh - si(3), sf(7.0), ae);
                 let (_, mo, d) = extras::civil_from_days(g.day);
-                let when = match g.score {
-                    Some(_) => format!("{d:02}.{mo:02}"),
-                    None => format!("{d:02}.{mo:02} {:02}:{:02}", g.min / 60, g.min % 60),
-                };
-                c.text(x + si(8), y, si(80), rh - si(4), &when, &f.small, WHITE, ae * 0.55, Align::Left);
-                let ox = x + if g.score.is_some() { si(52) } else { si(86) };
-                let opp = format!("{} {}", if g.at_home { "vs" } else { "@" }, g.opp);
-                c.text(ox, y, x + cw - si(44) - ox, rh - si(4), &opp, &f.body, WHITE, ae, Align::Left);
-                if let Some((a, b)) = g.score {
-                    let (lt, col) = if a > b { ("G", 0x5BD68A) } else if a < b { ("M", red) } else { ("B", 0x9A9A9A) };
-                    let bx = x + cw - si(40);
-                    c.text(bx - si(4), y, si(24), rh - si(4), &format!("{a}-{b}"), &f.label, WHITE, ae * 0.9, Align::Right);
-                    c.fill_rrect((bx + si(22)) as f32, (y + si(4)) as f32, si(14) as f32, si(14) as f32, sf(4.0), col, ae);
-                    c.text(bx + si(22), y + si(4), si(14), si(14), lt, &f.label, 0x101010, ae, Align::Center);
+                c.text(x + si(7), y, si(36), rh - si(3), &format!("{d:02}.{mo:02}"), &f.small, WHITE, ae * 0.55, Align::Left);
+                // competition tag
+                let cx = x + si(42);
+                let tw = c.measure(&g.comp, &f.small) + si(8);
+                c.fill_rrect(cx as f32, (y + si(4)) as f32, tw as f32, (rh - si(11)) as f32, sf(4.0), WHITE, 0.1 * ae);
+                c.text(cx, y, tw, rh - si(3), &g.comp, &f.small, WHITE, ae * 0.75, Align::Center);
+                let ox = cx + tw + si(6);
+                crest(c, &g.opp_id, ox, y + si(3), sf(15.0));
+                let opp = format!("{}{}", if g.at_home { "" } else { "@ " }, g.opp);
+                let right = if g.score.is_some() { si(52) } else { si(40) };
+                c.text(ox + si(19), y, x + cw - right - (ox + si(19)), rh - si(3), &opp, &f.body, WHITE, ae, Align::Left);
+                match g.score {
+                    Some((a, b)) => {
+                        let (lt, col2) = if a > b { ("G", 0x5BD68A) } else if a < b { ("M", red) } else { ("B", 0x9A9A9A) };
+                        let bx = x + cw - si(22);
+                        c.text(bx - si(32), y, si(30), rh - si(3), &format!("{a}-{b}"), &f.label, WHITE, ae * 0.9, Align::Right);
+                        c.fill_rrect(bx as f32, (y + si(4)) as f32, sf(15.0), sf(14.0), sf(4.0), col2, ae);
+                        c.text(bx, y + si(4), si(15), si(14), lt, &f.label, 0x101010, ae, Align::Center);
+                    }
+                    None => c.text(x + cw - si(44), y, si(38), rh - si(3), &format!("{:02}:{:02}", g.min / 60, g.min % 60), &f.small, WHITE, ae * 0.6, Align::Right),
                 }
+                hits.push((RECT { left: x, top: y, right: x + cw, bottom: y + rh - si(3) }, Hit::FbGame(col == 0, i)));
             }
         }
         return;
     }
-    let det = crate::football::DETAIL.lock().unwrap().clone();
     back(c, hits);
+    let det = crate::football::DETAIL.lock().unwrap().clone();
     let d = match det {
         None => return note(c, "Maç yükleniyor…"),
         Some(Err(e)) => return note(c, &e),
         Some(Ok(d)) => d,
     };
-    // header: home  score  away, the clock under the score
+    // header: crest home  score  away crest; the clock and competition under the score
     let mid = ml + mw / 2;
     let sw = si(96);
-    let nw = mw / 2 - sw / 2 - hh - si(14);
+    let nw = mw / 2 - sw / 2 - hh - si(40);
     let hy = mt - si(2);
-    let hl = (hh + si(4)) as i32;
-    c.text(mid - sw / 2 - nw - si(6), hy, nw, hl, &d.home.1, &f.title_big, WHITE, ae, Align::Right);
-    hits.push((RECT { left: mid - sw / 2 - nw - si(6), top: hy, right: mid - sw / 2, bottom: hy + hl }, Hit::FbTeam(true)));
-    c.text(mid + sw / 2 + si(6), hy, nw, hl, &d.away.1, &f.title_big, WHITE, ae, Align::Left);
-    hits.push((RECT { left: mid + sw / 2, top: hy, right: mid + sw / 2 + si(6) + nw, bottom: hy + hl }, Hit::FbTeam(false)));
-    for (id, name, home) in [(&d.home.0, &d.home.1, true), (&d.away.0, &d.away.1, false)] {
-        if let Some(lg) = crate::football::logo(id) {
-            let tw = c.measure(name, &f.title_big);
-            let lx = if home { mid - sw / 2 - si(6) - tw - si(26) } else { mid + sw / 2 + si(6) + tw + si(6) };
-            c.image(&lg, lx as f32, (hy + hl / 2 - si(10)) as f32, sf(20.0), 0.0, ae);
-        }
-    }
+    let hl = hh + si(4);
+    let hx = mid - sw / 2 - nw - si(6);
+    c.text(hx, hy, nw, hl, &d.home.1, &f.title_big, WHITE, ae, Align::Right);
+    let tw = c.measure(&d.home.1, &f.title_big).min(nw);
+    crest(c, &d.home.0, mid - sw / 2 - si(6) - tw - si(26), hy + hl / 2 - si(10), sf(20.0));
+    hits.push((RECT { left: hx - si(26), top: hy, right: mid - sw / 2, bottom: hy + hl }, Hit::FbTeam(true)));
+    let ax = mid + sw / 2 + si(6);
+    c.text(ax, hy, nw, hl, &d.away.1, &f.title_big, WHITE, ae, Align::Left);
+    let tw = c.measure(&d.away.1, &f.title_big).min(nw);
+    crest(c, &d.away.0, ax + tw + si(6), hy + hl / 2 - si(10), sf(20.0));
+    hits.push((RECT { left: mid + sw / 2, top: hy, right: ax + nw + si(26), bottom: hy + hl }, Hit::FbTeam(false)));
     let score = if d.phase == Phase::Pre { "–".to_string() } else { format!("{} - {}", d.hs, d.aws) };
     c.text(mid - sw / 2, hy - si(2), sw, hl, &score, &f.big_num, WHITE, ae, Align::Center);
     let ccol = if d.phase == Phase::Live { red } else { WHITE };
     if d.phase == Phase::Live {
-        let tw = c.measure(&d.clock, &f.label);
-        c.fill_rrect((mid - tw / 2 - si(10)) as f32, (hy + hl + si(5)) as f32, sf(6.0), sf(6.0), sf(3.0), red, ae);
+        let cw2 = c.measure(&d.clock, &f.label);
+        c.fill_rrect((mid - cw2 / 2 - si(10)) as f32, (hy + hl + si(5)) as f32, sf(6.0), sf(6.0), sf(3.0), red, ae);
     }
     c.text(mid - sw, hy + hl, sw * 2, si(16), &d.clock, &f.label, ccol, ae * 0.85, Align::Center);
-    let top = mt + hl + si(20);
-    // left: what happened; right: the numbers
+    c.text(mid + sw, hy + hl, mr - mid - sw, si(16), &d.comp, &f.small, WHITE, ae * 0.4, Align::Right);
+    // sub-tabs: summary / line-ups
+    let py = hy + hl;
+    let mut px = ml;
+    for (i, name) in ["Özet", "Kadrolar"].iter().enumerate() {
+        let w = c.measure(name, &f.label) + si(16);
+        let on = sub as usize == i;
+        c.fill_rrect(px as f32, py as f32, w as f32, si(17) as f32, sf(8.5), WHITE, if on { 0.18 } else { 0.06 } * ae);
+        c.text(px, py, w, si(17), name, &f.label, WHITE, ae * if on { 1.0 } else { 0.6 }, Align::Center);
+        hits.push((RECT { left: px, top: py, right: px + w, bottom: py + si(17) }, Hit::FbSub(i as u8)));
+        px += w + si(6);
+    }
+    let top = py + si(22);
+    if sub == 1 {
+        // the two elevens on one pitch, home attacking to the right
+        let Some((hl_, al_)) = &d.lineups else {
+            return c.text(ml, top, mw, mb - top, "Kadrolar henüz açıklanmadı · maçtan ~1 saat önce gelir", &f.sub, WHITE, ae * 0.5, Align::Center);
+        };
+        let (px0, py0, pw, ph) = (ml, top, mw, mb - top + si(6));
+        c.fill_rrect(px0 as f32, py0 as f32, pw as f32, ph as f32, sf(8.0), 0x2F6B3F, 0.35 * ae);
+        c.stroke_rrect(px0 as f32, py0 as f32, pw as f32, ph as f32, sf(8.0), 1.0, WHITE, 0.15 * ae);
+        c.fill_rrect((px0 + pw / 2) as f32, py0 as f32, 1.0, ph as f32, 0.0, WHITE, 0.15 * ae);
+        c.stroke_rrect((px0 + pw / 2 - si(18)) as f32, (py0 + ph / 2 - si(18)) as f32, sf(36.0), sf(36.0), sf(18.0), 1.0, WHITE, 0.15 * ae);
+        for (lu, home) in [(hl_, true), (al_, false)] {
+            let col = if home { orange } else { blue };
+            let n = lu.lines.len().max(2) as i32;
+            // names sit on the outer side of each dot, so the halves never meet
+            let span = pw / 2 - si(78);
+            c.text(if home { px0 + si(6) } else { px0 + pw - si(80) }, py0 + si(1), si(74), si(14), &lu.formation, &f.small, WHITE, ae * 0.55, if home { Align::Left } else { Align::Right });
+            for (li, line) in lu.lines.iter().enumerate() {
+                let off = si(8) + li as i32 * span / (n - 1);
+                let x = if home { px0 + off } else { px0 + pw - off - si(14) };
+                let k = line.len().max(1) as i32;
+                for (j, pl) in line.iter().enumerate() {
+                    // a side's left is up when it attacks right
+                    let j = if home { j as i32 } else { k - 1 - j as i32 };
+                    let y = py0 + si(6) + (2 * j + 1) * (ph - si(12)) / (2 * k) - si(7);
+                    c.fill_rrect(x as f32, y as f32, sf(14.0), sf(14.0), sf(7.0), col, ae);
+                    c.text(x - si(3), y, si(20), si(14), &pl.num, &f.small, 0x101010, ae, Align::Center);
+                    let nw = (span / (n - 1) - si(18)).clamp(si(30), si(54));
+                    if home {
+                        c.text(x + si(16), y, nw, si(14), &pl.name, &f.small, WHITE, ae * 0.9, Align::Left);
+                    } else {
+                        c.text(x - nw - si(2), y, nw, si(14), &pl.name, &f.small, WHITE, ae * 0.9, Align::Right);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // summary: left, what happened; right, the numbers
     let ew = mw * 9 / 20;
     let sx = ml + ew + si(14);
     let sw2 = mr - sx;
@@ -2912,7 +3136,6 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
             Kind::PenMiss => format!("{name} kaçırdı"),
             _ => name,
         };
-        // home on the left half, away on the right
         let half = ew / 2;
         let x = if e.home { ml } else { ml + half };
         c.text(x, y, si(30), rh, &e.min, &f.label, WHITE, ae * 0.5, Align::Left);
@@ -2935,11 +3158,106 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
         c.text(sx, y, si(36), si(15), &s.home, &f.label, WHITE, ae, Align::Left);
         c.text(sx, y, sw2, si(15), s.label, &f.small, WHITE, ae * 0.6, Align::Center);
         c.text(mr - si(36), y, si(36), si(15), &s.away, &f.label, WHITE, ae, Align::Right);
-        // a two-tone bar: the home side's share in orange
         let by = y + si(16);
         let hw = (sw2 as f32 * s.frac).round();
         c.fill_rrect(sx as f32, by as f32, sw2 as f32, sf(3.0), sf(1.5), WHITE, 0.15 * ae);
         c.fill_rrect(sx as f32, by as f32, hw, sf(3.0), sf(1.5), if s.frac >= 0.5 { orange } else { 0xC9C9C9 }, ae);
+    }
+}
+/// Genel's cards, in their order; settings sizes each one.
+pub const HOME_WIDGETS: [&str; 10] = ["Müzik", "Claude", "Nova", "Takvim", "Hava", "Futbol", "Sistem", "Piller", "Sayaç", "Bildirimler"];
+/// music full, Claude and Nova half
+pub const HOME_DEFAULT: u32 = 2 | (1 << 2) | (1 << 4);
+
+/// Tab names in the bar's order, for the settings.
+pub fn tab_names() -> Vec<&'static str> {
+    TABS.iter().map(|t| t.2).collect()
+}
+
+/// A label over one line, centred in a card.
+#[allow(clippy::too_many_arguments)]
+fn mini_text(c: &mut Canvas, f: &Fonts, x: i32, y: i32, w: i32, h: i32, label: &str, line: &str, ae: f32, dpi: u32) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    c.text(x, y + h / 2 - si(17), w, si(16), label, &f.small, WHITE, ae * 0.5, Align::Left);
+    scroll_text(c, x, y + h / 2 - si(2), w, si(20), line, &f.title, WHITE, ae, dpi);
+}
+
+/// What the small Genel cards say: (icon, color, label, line, tab it opens).
+fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String, Option<Tab>) {
+    let grey = 0x9A9A9A;
+    match i {
+        3 => match extras::next_event() {
+            Some(ev) => {
+                let (today, _) = extras::today();
+                let when = match ev.min {
+                    Some(m) if ev.day == today => format!("{:02}:{:02}", m / 60, m % 60),
+                    _ if ev.day == today => "Bugün".into(),
+                    _ if ev.day == today + 1 => "Yarın".into(),
+                    _ => format!("{} gün sonra", ev.day - today),
+                };
+                ("\u{E787}", 0xF7B08C, format!("Takvim · {when}"), ev.title.clone(), Some(Tab::Calendar))
+            }
+            None => ("\u{E787}", grey, "Takvim".into(), "Yaklaşan bir şey yok".into(), Some(Tab::Calendar)),
+        },
+        4 => ("\u{E753}", 0x7FB8FF, "Hava".into(), extras::weather_text().unwrap_or_else(|| "—".into()), None),
+        5 => {
+            use crate::football::Phase;
+            let ms = crate::football::MATCHES.lock().unwrap().clone().unwrap_or_default();
+            let m = ms.iter().find(|m| m.phase == Phase::Live && m.fav).or(ms.iter().find(|m| m.phase == Phase::Live)).or(ms.iter().find(|m| m.fav)).or(ms.first());
+            match m {
+                Some(m) if m.phase == Phase::Pre => ("\u{26BD}", WHITE, format!("Futbol · {:02}:{:02}", m.min / 60, m.min % 60), format!("{} - {}", m.home, m.away), Some(Tab::Football)),
+                Some(m) => {
+                    let lbl = if m.phase == Phase::Live { format!("Canlı · {}", m.clock) } else { "Futbol · MS".into() };
+                    ("\u{26BD}", if m.phase == Phase::Live { 0xFF4D4D } else { WHITE }, lbl, format!("{} {}-{} {}", m.home_abbr, m.hs, m.aws, m.away_abbr), Some(Tab::Football))
+                }
+                None => ("\u{26BD}", grey, "Futbol".into(), "Maç yok".into(), Some(Tab::Football)),
+            }
+        }
+        6 => {
+            let s = sysmon::get();
+            let ram = if s.ram_total > 0 { s.ram_used as f32 / s.ram_total as f32 * 100.0 } else { 0.0 };
+            ("\u{E950}", 0x7FB8FF, "Sistem".into(), format!("CPU %{:.0} · RAM %{:.0}", s.cpu, ram), Some(Tab::System))
+        }
+        7 => match batts.iter().filter_map(|b| b.level.map(|l| (l, b))).min_by_key(|x| x.0) {
+            Some((l, b)) => ("\u{E83F}", level_color(Some(l), false, 0x6CCB5F), "En düşük pil".into(), format!("{} %{l}", b.name), Some(Tab::Devices)),
+            None => ("\u{E83F}", grey, "Piller".into(), "Cihaz yok".into(), Some(Tab::Devices)),
+        },
+        8 => {
+            let t = extras::TIMER.lock().unwrap();
+            if t.active() {
+                ("\u{E916}", 0xF7B08C, if t.running() { "Odak".into() } else { "Duraklatıldı".into() }, fmt_dur(t.remaining() + Duration::from_millis(999)), Some(Tab::Timer))
+            } else {
+                ("\u{E916}", grey, "Sayaç".into(), "Başlatmak için tıkla".into(), Some(Tab::Timer))
+            }
+        }
+        _ => {
+            let n = crate::notifs::NOTIFS.lock().unwrap();
+            let unread = crate::notifs::UNREAD.load(Ordering::Relaxed);
+            match n.front() {
+                Some(x) => ("\u{EA8F}", if unread > 0 { 0xFF6B6B } else { WHITE }, if unread > 0 { format!("{unread} yeni bildirim") } else { "Bildirimler".into() }, x.title.clone(), Some(Tab::Notifs)),
+                None => ("\u{EA8F}", grey, "Bildirimler".into(), "Bildirim yok".into(), Some(Tab::Notifs)),
+            }
+        }
+    }
+}
+
+/// Opens a page of the Futbol tab on top of the current one.
+fn fb_go(p: FbPage, sub: u8) {
+    fb_load(&p);
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        if u.fb_nav.last() != Some(&p) {
+            u.fb_nav.push(p);
+        }
+        u.fb_sub = sub;
+        u.list_scroll = 0;
+    });
+}
+
+fn fb_load(p: &FbPage) {
+    match p {
+        FbPage::Match(id) => crate::football::open_match(id),
+        FbPage::Team(id, name) => crate::football::open_team(id, name),
     }
 }
 
@@ -2984,6 +3302,34 @@ fn open_island(tab: Tab) {
         }
     } else {
         render();
+    }
+}
+
+/// While the settings are open, the island shows the tab their page changes.
+pub fn settings_preview(page: Option<usize>) {
+    let tab = page.and_then(|p| match p {
+        0 | 8 => Some(Tab::Home),
+        1 => Some(Tab::Music),
+        4 => Some(Tab::Claude),
+        6 => Some(Tab::Football),
+        7 => Some(Tab::Tools),
+        _ => None,
+    });
+    match tab {
+        Some(t) => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.pin_until = Some(Instant::now() + Duration::from_secs(3600));
+                u.tool_view = 0;
+                u.fb_nav.clear();
+                u.list_scroll = 0;
+            });
+            open_island(t);
+        }
+        None => {
+            UI.with(|u| u.borrow_mut().pin_until = None);
+            maybe_collapse();
+        }
     }
 }
 
@@ -3384,12 +3730,7 @@ fn on_click(h: HWND, lp: LPARAM) {
         Some(Hit::FbMatch(i)) => {
             let m = crate::football::MATCHES.lock().unwrap().as_ref().and_then(|ms| ms.get(i).cloned());
             if let Some(m) = m {
-                crate::football::open_match(m.league, &m.id);
-                UI.with(|u| {
-                    let mut u = u.borrow_mut();
-                    u.fb_view = 1;
-                    u.list_scroll = 0;
-                });
+                fb_go(FbPage::Match(m.id.clone()), 0);
             }
             render_island_frame();
         }
@@ -3397,23 +3738,57 @@ fn on_click(h: HWND, lp: LPARAM) {
             let d = crate::football::DETAIL.lock().unwrap().clone();
             if let Some(Ok(d)) = d {
                 let (id, name) = if home { d.home } else { d.away };
-                crate::football::open_team(d.league, &id, &name);
-                UI.with(|u| u.borrow_mut().fb_view = 2);
+                fb_go(FbPage::Team(id, name), 0);
             }
             render_island_frame();
         }
-        Some(Hit::FbBack) => {
+        Some(Hit::FbGame(results, i)) => {
+            let t = crate::football::TEAM.lock().unwrap().clone();
+            if let Some(Ok(t)) = t {
+                if let Some(g) = if results { t.results.get(i) } else { t.fixtures.get(i) } {
+                    fb_go(FbPage::Match(g.id.clone()), 0);
+                }
+            }
+            render_island_frame();
+        }
+        Some(Hit::FbSub(s)) => {
             UI.with(|u| {
                 let mut u = u.borrow_mut();
-                u.fb_view = if u.fb_view == 2 { 1 } else { 0 };
+                u.fb_sub = s;
                 u.list_scroll = 0;
-                if u.fb_view == 0 {
-                    crate::football::close_match();
-                }
             });
             render_island_frame();
         }
-        Some(Hit::AiAct(i)) => {
+        Some(Hit::FbBack) => {
+            let top = UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.fb_nav.pop();
+                u.list_scroll = 0;
+                u.fb_sub = 0;
+                u.fb_nav.last().cloned()
+            });
+            match top {
+                Some(p) => fb_load(&p),
+                None => crate::football::close_match(),
+            }
+            render_island_frame();
+        }
+        Some(Hit::NotifOpen(i)) => {
+            let link = crate::notifs::NOTIFS.lock().unwrap().get(i).and_then(|n| n.link.clone());
+            if let Some((kind, id)) = link.as_deref().and_then(|l| l.split_once(':')) {
+                UI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    u.tab = Tab::Football;
+                    u.fb_nav.clear();
+                });
+                fb_go(FbPage::Match(id.to_string()), if kind == "lineup" { 1 } else { 0 });
+            }
+            render_island_frame();
+        }
+        Some(Hit::NotifClear) => {
+            crate::notifs::clear();
+            render_island_frame();
+        }        Some(Hit::AiAct(i)) => {
             ai_action(i);
             render_island_frame();
         }
@@ -3447,9 +3822,12 @@ fn on_click(h: HWND, lp: LPARAM) {
                 u.tab = tab;
                 u.list_scroll = 0;
                 u.tool_view = 0;
-                u.fb_view = 0;
+                u.fb_nav.clear();
             });
             crate::football::close_match();
+            if tab == Tab::Notifs {
+                crate::notifs::seen();
+            }
             render();
         }
         Some(Hit::Ask) => open_input(Purpose::Gemini),
@@ -3522,7 +3900,7 @@ fn on_wheel(h: HWND, wp: WPARAM) {
     let list = h == state::island()
         && UI.with(|u| {
             let u = u.borrow();
-            matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes | Tab::Football | Tab::Tools) && u.t >= 1.0
+            matches!(u.tab, Tab::Calendar | Tab::Clipboard | Tab::Notes | Tab::Football | Tab::Tools | Tab::Notifs | Tab::Home) && u.t >= 1.0
         });
     let music = h == state::island()
         && UI.with(|u| {
@@ -3692,6 +4070,11 @@ pub fn apply_settings() {
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         state::WM_APP_UPDATE => {
+            let pv = PREVIEW_FB.lock().unwrap().take();
+            if let Some(pg) = pv {
+                let sub = UI.with(|u| u.borrow().fb_sub);
+                fb_go(pg, sub);
+            }
             on_update(state::overlay());
             render();
             settings_win::refresh();
@@ -3789,6 +4172,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if extras::timer_finished() {
                     let _ = KillTimer(Some(h), T_TIMER);
                     tray::balloon(h, "Süre doldu", "Odak süren bitti, biraz mola ver.");
+                    crate::notifs::push(crate::notifs::Icon::Timer, "Süre doldu", "Odak süren bitti, biraz mola ver.", None);
                     if state::settings().speak {
                         voice::speak("Süre doldu. Biraz mola ver.");
                     }
@@ -3956,7 +4340,8 @@ pub fn run() {
                     "clipboard" => Tab::Clipboard,
                     "notes" => Tab::Notes,
                     "tools" | "tools2" | "mixer" | "games" | "ai" => Tab::Tools,
-                    "football" | "match" | "team" => Tab::Football,
+                    "football" | "match" | "team" | "lineup" => Tab::Football,
+                    "notifs" => Tab::Notifs,
                     "devices" => Tab::Devices,
                     _ => Tab::Home,
                 };
@@ -3967,18 +4352,15 @@ pub fn run() {
                     "ai" => 3,
                     _ => 0,
                 };
-                u.fb_view = match p.as_str() {
-                    "match" => 1,
-                    "team" => 2,
-                    _ => 0,
-                };
+                u.fb_sub = (p == "lineup") as u8;
             });
             match p.as_str() {
                 "mixer" => audio::WANT_MIX.store(true, Ordering::Relaxed),
                 "games" => crate::games::scan(),
                 // the first finished (else first) match of the list, and its home side
-                "match" | "team" => {
+                "match" | "team" | "lineup" => {
                     let team = p == "team";
+                    let page = move |m: &crate::football::Match| if team { FbPage::Team(m.home_id.clone(), m.home.clone()) } else { FbPage::Match(m.id.clone()) };
                     std::thread::spawn(move || {
                         use crate::football::*;
                         let m = loop {
@@ -3988,11 +4370,8 @@ pub fn run() {
                             std::thread::sleep(Duration::from_millis(300));
                         };
                         if let Some(m) = m {
-                            if team {
-                                open_team(m.league, &m.home_id, &m.home);
-                            } else {
-                                open_match(m.league, &m.id);
-                            }
+                            *PREVIEW_FB.lock().unwrap() = Some(page(&m));
+                            state::post(state::WM_APP_UPDATE);
                         }
                     });
                 }

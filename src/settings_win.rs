@@ -29,6 +29,10 @@ enum Act {
     League(u32),
     AllGoals,
     Tool(u32),
+    ToolCols(u32),
+    GoalTest,
+    TabShow(u32),
+    HomeSize(u32, u32),
     Teams,
     Lyrics,
     GeminiKey,
@@ -66,11 +70,11 @@ const CARD: u32 = 0x2B2B2B;
 const LINE: u32 = 0x1D1D1D;
 const WHITE: u32 = 0xFFFFFF;
 const WIDTH: i32 = 800;
-const HEIGHT: i32 = 560;
+const HEIGHT: i32 = 620;
 const SIDE_W: i32 = 220;
 
 /// (icon, title, subtitle)
-const PAGES: [(&str, &str, &str); 9] = [
+const PAGES: [(&str, &str, &str); 10] = [
     ("\u{E790}", "Görünüm", "Tepe nerede ve nasıl görünsün"),
     ("\u{E8D6}", "İçerik", "Kapak, sözler ve pil bilgileri"),
     ("\u{E99A}", "Asistan", "Nova: Gemini ile çalışan sesli asistan"),
@@ -79,6 +83,7 @@ const PAGES: [(&str, &str, &str); 9] = [
     ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
     ("\u{E909}", "Futbol", "Takip ettiğin lig ve takımların canlı skorları"),
     ("\u{E90F}", "Araçlar", "Kapattıkların adadan kalkar; kısayolları yine çalışır"),
+    ("\u{E8A9}", "Düzen", "Sekmeler ve Genel kartları; değişiklikler adada hemen görünür"),
     ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
 ];
 
@@ -561,6 +566,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                     fav,
                     leagues,
                     row("Bu liglerdeki tüm golleri bildir", None, Ctrl::Toggle(set.all_goals, Act::AllGoals)),
+                    row("Gol efektini dene", Some("Adada bir örnek gol oynatır"), Ctrl::Button("Oynat", Act::GoalTest)),
                 ],
             );
         }
@@ -568,7 +574,29 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             let chips = crate::tools::TOOL_NAMES.iter().enumerate().map(|(i, n)| (*n, set.tools_hidden & (1 << i) == 0, Act::Tool(i as u32))).collect();
             let mut tools = row("Göster", None, Ctrl::Chips(chips));
             tools.h = 150;
-            p.card(&mut y, vec![tools]);
+            let cols = row(
+                "Döşeme boyutu",
+                Some("Bir satırdaki araç sayısı"),
+                Ctrl::Seg(vec!["Büyük", "Normal", "Küçük"], (set.tool_cols.clamp(3, 5) - 3) as usize, vec![Act::ToolCols(3), Act::ToolCols(4), Act::ToolCols(5)]),
+            );
+            p.card(&mut y, vec![cols, tools]);
+        }
+        8 => {
+            let names = crate::overlay::tab_names();
+            let chips = names.iter().enumerate().skip(1).map(|(i, n)| (*n, set.tabs_hidden & (1 << i) == 0, Act::TabShow(i as u32))).collect();
+            let mut tabs = row("Sekmeler", None, Ctrl::Chips(chips));
+            tabs.h = 110;
+            p.card(&mut y, vec![tabs]);
+            let rows = crate::overlay::HOME_WIDGETS
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let cur = ((set.home_sizes >> (2 * i)) & 3).min(2) as usize;
+                    let i = i as u32;
+                    row(n, None, Ctrl::Seg(vec!["Kapalı", "Yarım", "Tam"], cur, vec![Act::HomeSize(i, 0), Act::HomeSize(i, 1), Act::HomeSize(i, 2)]))
+                })
+                .collect();
+            p.card(&mut y, rows);
         }
         _ => {
             p.card(
@@ -611,6 +639,7 @@ fn apply(h: HWND, a: Act) {
         Act::Page(i) => {
             PAGE.with(|p| p.set(i));
             SCROLL.with(|c| c.set((0, 0)));
+            crate::overlay::settings_preview(Some(i));
             refresh();
             return;
         }
@@ -623,6 +652,15 @@ fn apply(h: HWND, a: Act) {
         Act::League(i) => s.leagues ^= 1 << i,
         Act::AllGoals => s.all_goals = !s.all_goals,
         Act::Tool(i) => s.tools_hidden ^= 1 << i,
+        Act::ToolCols(n) => s.tool_cols = n,
+        Act::GoalTest => {
+            // the effect plays on the small island: let it close first
+            crate::overlay::settings_preview(None);
+            crate::football::demo_goal();
+            return;
+        }
+        Act::TabShow(i) => s.tabs_hidden ^= 1 << i,
+        Act::HomeSize(i, z) => s.home_sizes = (s.home_sizes & !(3 << (2 * i))) | (z << (2 * i)),
         Act::Teams => {
             let mut r = RECT::default();
             unsafe {
@@ -827,6 +865,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_DESTROY => {
             WIN.with(|w| *w.borrow_mut() = None);
+            crate::overlay::settings_preview(None);
             LRESULT(0)
         }
         _ => DefWindowProcW(h, msg, wp, lp),
@@ -883,7 +922,8 @@ pub fn open() {
         let _ = AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), dpi);
         let (ww, wh) = (r.right - r.left, (r.bottom - r.top).min(wa.bottom - wa.top));
         let x = wa.left + (wa.right - wa.left - ww) / 2;
-        let y = wa.top + (wa.bottom - wa.top - wh) / 2;
+        // below the island, so changes show on it while the window is open
+        let y = (wa.top + (wa.bottom - wa.top - wh) / 2).max(wa.top + s(250)).min(wa.bottom - wh).max(wa.top);
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Tepe Ayarları"), style, x, y, ww, wh, None, None, Some(inst.into()), None)
         else {
             return;
@@ -895,5 +935,6 @@ pub fn open() {
         let _ = SendMessageW(h, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon_big.0 as isize)));
         WIN.with(|w| *w.borrow_mut() = Some((h, Vec::new())));
         bring_to_front(h);
+        crate::overlay::settings_preview(Some(PAGE.with(|p| p.get())));
     }
 }
