@@ -18,7 +18,6 @@ pub const WM_APP_TRAY: u32 = WM_APP + 2;
 pub const WM_APP_OPEN: u32 = WM_APP + 3;
 pub const WM_APP_GEMINI: u32 = WM_APP + 4;
 pub const WM_APP_SYS: u32 = WM_APP + 5;
-pub const WM_APP_VOICE: u32 = WM_APP + 6;
 pub const WM_APP_AUDIO: u32 = WM_APP + 7;
 /// a newer copy is being installed: close
 pub const WM_APP_QUIT: u32 = WM_APP + 8;
@@ -258,10 +257,6 @@ pub struct Settings {
     pub lyrics: bool,
     /// hide and pause while a game or fullscreen app runs
     pub game_hide: bool,
-    /// listen for the buddy's name ("Nova") to start a voice question
-    pub wake: bool,
-    /// read Gemini's answers aloud
-    pub speak: bool,
     /// 0: from the album art, 1: Windows accent, 2..: ACCENTS
     pub accent: u32,
     /// island size: 0 small, 1 normal, 2 large
@@ -323,6 +318,15 @@ impl Settings {
     }
 }
 
+/// The Gemini API key of older versions: not used any more, so not kept.
+pub fn forget_gemini_key() {
+    unsafe {
+        for n in [w!("GeminiKey"), w!("AiDay"), w!("AiReq"), w!("AiTok"), w!("Wake"), w!("Speak")] {
+            let _ = windows::Win32::System::Registry::RegDeleteKeyValueW(windows::Win32::System::Registry::HKEY_CURRENT_USER, KEY, n);
+        }
+    }
+}
+
 pub fn settings() -> Settings {
     let g = |n: PCWSTR, d: bool| reg_dword(KEY, n).map(|v| v != 0).unwrap_or(d);
     // older versions stored only Top (0/1)
@@ -337,8 +341,6 @@ pub fn settings() -> Settings {
         claude_alert: g(w!("ClaudeAlert"), true),
         lyrics: g(w!("Lyrics"), true),
         game_hide: g(w!("GameHide"), true),
-        wake: g(w!("Wake"), false),
-        speak: g(w!("Speak"), true),
         accent: reg_dword(KEY, w!("Accent")).unwrap_or(0).min(1 + ACCENTS.len() as u32),
         size: reg_dword(KEY, w!("Size")).unwrap_or(1).min(2),
         gestures: g(w!("Gestures"), true),
@@ -424,8 +426,6 @@ pub fn save(s: &Settings) {
         (w!("ClaudeAlert"), s.claude_alert),
         (w!("Lyrics"), s.lyrics),
         (w!("GameHide"), s.game_hide),
-        (w!("Wake"), s.wake),
-        (w!("Speak"), s.speak),
         (w!("CustomBar"), s.custom_bar),
     ] {
         set_reg_dword(KEY, n, v as u32);

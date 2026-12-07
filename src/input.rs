@@ -1,5 +1,5 @@
 //! A one-line text box that pops up where it is needed: over the island's
-//! "ask Gemini" pill, or over the settings window for the API key.
+//! "add" pills, or over the settings window.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -13,12 +13,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::canvas::Font;
-use crate::{gemini, settings_win, state};
+use crate::{settings_win, state};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Purpose {
-    Gemini,
-    ApiKey,
     Note,
     Todo,
     Calendar,
@@ -62,13 +60,6 @@ fn submit() {
     };
     close();
     match purpose {
-        Purpose::Gemini => gemini::ask(&text),
-        Purpose::ApiKey => {
-            if !text.trim().is_empty() {
-                gemini::set_key(&text);
-                settings_win::refresh();
-            }
-        }
         Purpose::Note => crate::extras::add_note(&text),
         Purpose::Todo => crate::overlay::todo_draft(&text),
         Purpose::Calc => crate::tools::calc(state::overlay(), &text),
@@ -149,8 +140,6 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
     close();
     let s = |v: i32| v * dpi as i32 / 96;
     let (bg, hint, style) = match purpose {
-        Purpose::Gemini => (0x1C1C1F, "Nova'ya yaz…  (Enter gönderir, Esc kapatır)", WINDOW_STYLE(0)),
-        Purpose::ApiKey => (0x2B2B2B, "API anahtarını yapıştır ve Enter'a bas", WINDOW_STYLE(ES_PASSWORD as u32)),
         Purpose::Note => (0x1C1C1F, "Not yaz…  (Enter kaydeder, Esc kapatır)", WINDOW_STYLE(0)),
         Purpose::Todo => (0x1C1C1F, "Yapılacak yaz ve Enter'a bas; tarih ve saati sonra seçersin", WINDOW_STYLE(0)),
         Purpose::Calc => (0x1C1C1F, "İşlemi yaz: 1250 x 1,18  ·  200 + %15  ·  sqrt 2  (Enter)", WINDOW_STYLE(0)),

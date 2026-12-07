@@ -4,7 +4,7 @@
 
 # Tepe
 
-**Windows için ekranın tepesinde duran küçük kişisel asistan: Nova.**
+**Windows için ekranın tepesinde duran küçük bir ada: müzik, hava, takvim, skorlar ve daha fazlası.**
 
 Müzik, hava, takvim, canlı skorlar, yapılacaklar ve Claude Code durumu, hepsi ekranın üstündeki tek bir adada.
 
@@ -59,37 +59,35 @@ Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 
 | Ne | Nerede | Nasıl |
 |---|---|---|
-| **Nova (Gemini)** | Ayarlar › Asistan | [Google AI Studio](https://aistudio.google.com/apikey)'dan ücretsiz bir API anahtarı al, *Anahtar ekle*'ye yapıştır. Anahtar Windows'un şifrelemesiyle (DPAPI) yalnız senin hesabında saklanır. |
 | **Takvim** | Ayarlar › Takvim | Google Takvim › Ayarlar › soldan takvimi seç › *iCal biçimindeki gizli adres*'i kopyala, *Takvim ekle*. Her takvim için tekrarla. Türkiye resmî tatilleri ayrıca açılabilir. |
 | **Futbol** | Ayarlar › Futbol | Ligleri seç, favori takımlarını ekle (ör. *Galatasaray*). Anahtar gerekmez. *Gol efektini dene* ile örnek bir gol oynatılır. |
 | **Claude Code** | Ayarlar › Claude Code | *Claude Code'a bağla*, `~/.claude/settings.json`'a async bir hook ekler (önce yedek alır). Claude çalışırken adanın kenarı renklenir. |
 | **Düzen** | Ayarlar › Düzen / Araçlar | Sekmeleri gizle, Genel kartlarını ▲/▼ ile sırala ve boyutla, araçları sırala. Ayarlar açıkken ada açık kalır, değişiklik anında görünür. |
-| **Dil** | Ayarlar › Görünüm › Dil | *Türkçe* ya da *English*. Arayüz anında değişir; English seçilince Nova da İngilizce cevap verir ve İngilizce ses kullanır. |
+| **Dil** | Ayarlar › Görünüm › Dil | *Türkçe* ya da *English*. Arayüz anında değişir. |
 
 ## Güncelleme ve kaldırma
 
-- **Güncelle:** Ayarlar › Genel › *Güncellemeleri denetle*. Yeni sürüm varsa düğme *Güncelle* olur; basınca Tepe son `tepe.exe`'yi indirir, kendini kapatıp yenisiyle açılır. Tepe ayrıca açılıştan bir dakika sonra ve günde iki kez kendisi bakar, yeni sürüm çıkınca bildirim gönderir. Ayarlar, Gemini anahtarı, takvimler, notlar ve yapılacaklar korunur.
+- **Güncelle:** Ayarlar › Genel › *Güncellemeleri denetle*. Yeni sürüm varsa düğme *Güncelle* olur; basınca Tepe son `tepe.exe`'yi indirir, kendini kapatıp yenisiyle açılır. Tepe ayrıca açılıştan bir dakika sonra ve günde iki kez kendisi bakar, yeni sürüm çıkınca bildirim gönderir. Ayarlar, takvimler, notlar ve yapılacaklar korunur.
   - Depo gizliyken güncelleme [GitHub CLI](https://cli.github.com) (`gh auth login` yapılmış) üzerinden indirilir; depo herkese açıksa gerek yoktur.
   - Elle de olur: yeni `tepe.exe`'yi indirip çift tıkla.
 - **Kaldır:** Ayarlar › Genel › *Windows ile başlat*'ı kapat, sonra *Çıkış*. Ardından `%LOCALAPPDATA%\Programs\Tepe` klasörünü ve Masaüstü/Başlat menüsündeki kısayolları sil. Ayarları da silmek istersen: `HKCU\Software\Tepe` kayıt defteri anahtarı ve `%APPDATA%\Tepe` klasörü.
 
 ## Neler var
 
-**Ada.** Ekranın üst kenarına yapışık çentik, içinde Nova'nın iki gözü. Müzikte sallanır, Claude çalışırken bakınır, arada göz kırpar. Üzerine gelince açılır; küçükken tıklamalar arkasına geçer. Başlıkta tarih, hava, bilgisayarın sesi ve saat.
+**Ada.** Ekranın üst kenarına yapışık çentik, içinde Nova'nın iki gözü (maskot). Müzikte sallanır, Claude çalışırken bakınır, arada göz kırpar. Üzerine gelince açılır; küçükken tıklamalar arkasına geçer. Başlıkta tarih, hava, bilgisayarın sesi ve saat.
 
 **Sekmeler.**
 
 | Sekme | İçinde |
 |---|---|
-| Genel | Büyük saat, selam ve gün; seçtiğin kartlar (müzik, Claude, Nova, takvim, hava, futbol, sistem, piller, sayaç, bildirimler, yapılacaklar) |
+| Genel | Büyük saat, selam ve gün; seçtiğin kartlar (müzik, Claude, takvim, hava, futbol, sistem, piller, sayaç, bildirimler, yapılacaklar) |
 | Müzik | Kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler |
 | Claude | Claude Code oturumu: adımlar, izin istekleri; boştayken 5 saatlik ve haftalık kullanım |
-| Nova | Gemini ile yazılı ve sesli sohbet |
 | Sayaç | 5/15/25/50 dk odak sayacı |
 | Takvim | Aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri |
 | Pano | Yazı ve resim geçmişi |
 | Notlar | Hızlı notlar |
-| Araçlar | Uyanık tut, ekran görüntüsü, renk seçici, hesap makinesi, kronometre, ses kaydı, ekran kaydı, ping, çeviri, AI işlemleri, ses karıştırıcı, oyun kütüphanesi |
+| Araçlar | Uyanık tut, ekran görüntüsü, renk seçici, hesap makinesi, kronometre, ses kaydı, ekran kaydı, ping, ses karıştırıcı, oyun kütüphanesi |
 | Futbol | Lige göre gruplu canlı skorlar, Tümü/Canlı/Favoriler; maç sayfası (özet, istatistik, ilk 11 sahada), takım sayfası (tüm turnuvalar) |
 | Bildirim | Goller, kartlar, ilk 11'ler, Claude, sayaç ve yapılacaklar |
 | Sistem | CPU, GPU, VRAM, RAM, disk, ağ |
@@ -103,8 +101,6 @@ Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 
 | Kısayol | İş |
 |---|---|
-| `Ctrl+Alt+G` | Nova'ya yazarak sor |
-| `Ctrl+Alt+Space` | Nova'ya sesle sor |
 | `Ctrl+Alt+C` | Uyanık tut |
 | `Ctrl+Alt+S` | Ekran görüntüsü |
 | `Ctrl+Alt+P` | Renk seçici |
@@ -152,7 +148,7 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 | `usage.rs` | Claude Code kullanımı (yerel kayıtlardan) |
 | `football.rs` | Skorlar, maç ayrıntısı, takım sayfası, gol efekti |
 | `tools.rs` | Araçlar sekmesi (uyanık tut, renk, hesap makinesi, kronometre, ses kaydı) |
-| `gemini.rs` / `voice.rs` / `input.rs` | Nova: Gemini, ses tanıma ve okuma, yazı kutusu |
+| `input.rs` | Not, yapılacak, hesap ve ayar kutuları için tek satırlık yazı kutusu |
 | `battery.rs` / `hid.rs` | Kablosuz cihaz pilleri (HID ve Bluetooth) |
 | `claude.rs` | Claude Code hook'ları ve oturum durumu |
 | `sysmon.rs` | CPU, GPU, RAM, disk, ağ |
@@ -162,10 +158,9 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 
 ### Hata ayıklama
 
-- `TEPE_PREVIEW=home|music|claude|gemini|timer|calendar|clipboard|notes|tools|tools2|mixer|games|ai|football|match|team|lineup|notifs|weather|weather2|todo|system|devices`: ada o sekmede açık başlar (`match`/`team`: listedeki ilk biten maç ve ev sahibi takım).
+- `TEPE_PREVIEW=home|music|claude|timer|calendar|clipboard|notes|tools|tools2|mixer|games|football|match|team|lineup|notifs|weather|weather2|todo|system|devices`: ada o sekmede açık başlar (`match`/`team`: listedeki ilk biten maç ve ev sahibi takım).
 - `TEPE_GOAL=1`: 3 sn sonra gol efektini oynatır.
 - `TEPE_SETTINGS_PAGE=0..9`: ayarlar o sayfada açılır.
-- `TEPE_ASK="soru"`: açılışta Nova'ya soru gönderir.
 - `TEPE_GESTURE=0..10`: göz animasyonlarından birini tekrarlar.
 - `TEPE_HOOK_LOG=<dosya>`: hook verisini dosyaya yazar.
 - `TEPE_NO_INSTALL=1`: exe kendini kurmaz.

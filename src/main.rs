@@ -8,7 +8,6 @@ mod claude;
 mod crash;
 mod football;
 mod games;
-mod gemini;
 mod hid;
 mod http;
 mod i18n;
@@ -27,7 +26,6 @@ mod update;
 mod tools;
 mod tray;
 mod usage;
-mod voice;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("hook") {

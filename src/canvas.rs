@@ -294,6 +294,7 @@ impl Canvas {
 
 
     /// Height that word-wrapped text needs at width `w`.
+    #[allow(dead_code)]
     pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {
         if s.is_empty() {
             return 0;
@@ -310,6 +311,7 @@ impl Canvas {
     /// Word-wrapped text shifted up by `scroll`, visible only inside the box,
     /// with soft top and bottom edges when there is more to see.
     #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code)]
     pub fn text_wrap(&mut self, x: i32, y: i32, w: i32, h: i32, scroll: i32, s: &str, f: &Font, c: u32, a: f32, fade: i32) {
         let (x0, y0) = (x.max(0), y.max(0));
         let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));

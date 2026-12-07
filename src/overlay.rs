@@ -21,7 +21,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_SPACE,
+
 };
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -29,11 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::battery::{self, Battery, Kind};
 use crate::canvas::{lerp_color, Align, Canvas, Font};
 use crate::claude::{self, CState, Session};
-use crate::gemini::{self, Status};
 use crate::input::{self, Purpose};
 use crate::media::{self, Cmd};
 use crate::state::{self, Cover, Media, Settings};
-use crate::voice::{self, VState};
 use crate::{audio, extras, tools, lyrics, settings_win, sysmon, tray};
 
 pub const ICON_MOUSE: &str = "\u{E962}";
@@ -51,8 +49,6 @@ const ICON_HOME: &str = "\u{E80F}";
 const ICON_SYS: &str = "\u{E9D9}";
 const ICON_DEVICES: &str = "\u{E772}";
 const ICON_GEAR: &str = "\u{E713}";
-const ICON_MIC: &str = "\u{E720}";
-const ICON_SEND: &str = "\u{E724}";
 const ICON_CLEAR: &str = "\u{E894}";
 const ICON_VOL: &str = "\u{E767}";
 const ICON_MUTE: &str = "\u{E74F}";
@@ -70,10 +66,11 @@ const T_POLL: usize = 7;
 const T_TIMER: usize = 8;
 const T_FLASH: usize = 9;
 const T_GOAL: usize = 10;
+const T_TABS: usize = 11;
+/// how long switching tabs animates
+const TAB_ANIM_SECS: f32 = 0.28;
 /// TEPE_PREVIEW=match|team|lineup: the page to open once the scores are in
 static PREVIEW_FB: std::sync::Mutex<Option<FbPage>> = std::sync::Mutex::new(None);
-const HOTKEY_ASK: i32 = 1;
-const HOTKEY_TALK: i32 = 2;
 /// Ctrl+Alt + key: the tools
 const HOTKEY_TOOLS: [(i32, char, ToolAct); 6] = [
     (10, 'C', ToolAct::Awake),
@@ -98,19 +95,14 @@ enum ToolAct {
     ClearClips,
     Record,
     Ping,
-    Translate,
-    Ai,
     Mixer,
     Games,
-    AiUsage,
-    AiChat,
     Back,
     NextPage,
 }
 
 const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
-const BLUE: u32 = 0x9DB4FF;
 
 pub fn kind_icon(k: Kind) -> &'static str {
     match k {
@@ -192,9 +184,6 @@ enum FbPage {
 enum Hit {
     Media(Cmd),
     Tab(Tab),
-    Ask,
-    Talk,
-    ClearChat,
     Settings,
     Face,
     TimerStart(u64),
@@ -217,7 +206,6 @@ enum Hit {
     Mix(usize),
     MixMute(usize),
     Game(usize),
-    AiAct(usize),
     /// Futbol: open the n-th match of the list, a side of the open match, go back
     FbMatch(usize),
     FbTeam(bool),
@@ -251,13 +239,16 @@ struct Ui {
     hits: Vec<(RECT, Hit)>,
     alerted: Vec<String>,
     tab: Tab,
+    /// the tab last drawn, the one before it and when the switch began
+    tab_drawn: Tab,
+    tab_prev: Tab,
+    tab_at: Option<Instant>,
     face_on: bool,
     blink_until: Option<Instant>,
     /// a little idle animation of the eyes and when it started
     gesture: Option<(Gesture, Instant)>,
     wink_until: Option<Instant>,
     pin_until: Option<Instant>,
-    ask_after_open: bool,
     /// Ctrl+Alt+K: the calculator box once the island is open
     calc_after_open: bool,
     /// the "ask" pill, in island window pixels
@@ -268,8 +259,6 @@ struct Ui {
     clickthru: bool,
     dwell: Option<Instant>,
     leave_at: Option<Instant>,
-    gem_scroll: i32,
-    gem_max: i32,
     /// first item shown in the list tabs (calendar, clipboard, notes)
     list_scroll: usize,
     list_len: usize,
@@ -289,7 +278,6 @@ struct Ui {
     /// a typed to-do waiting for its date and time: (text, day, minutes)
     todo_draft: Option<(String, Option<i64>, Option<i32>)>,
     /// Nova's chat length and error last seen, to tell a new answer from other news
-    gem_seen: (usize, bool),
     cal_sel: Option<i64>,
     /// a slider being dragged (its rect and kind) and where it is now, 0..1
     drag: Option<(RECT, Hit)>,
@@ -312,12 +300,14 @@ impl Default for Ui {
             hits: Vec::new(),
             alerted: Vec::new(),
             tab: Tab::Home,
+            tab_drawn: Tab::Home,
+            tab_prev: Tab::Home,
+            tab_at: None,
             face_on: false,
             blink_until: None,
             gesture: None,
             wink_until: None,
             pin_until: None,
-            ask_after_open: false,
             calc_after_open: false,
             ask_rect: RECT::default(),
             isl_origin: POINT::default(),
@@ -325,8 +315,6 @@ impl Default for Ui {
             clickthru: false,
             dwell: None,
             leave_at: None,
-            gem_scroll: 0,
-            gem_max: 0,
             list_scroll: 0,
             list_len: 0,
             copied_at: None,
@@ -339,7 +327,6 @@ impl Default for Ui {
             wx_sub: 0,
             fb_filter: 0,
             todo_draft: None,
-            gem_seen: (0, false),
             cal_sel: None,
             drag_val: 0.0,
             last_active: Instant::now(),
@@ -461,14 +448,8 @@ fn headline(sessions: &[Session]) -> Option<&Session> {
     })
 }
 
-fn voice_busy() -> bool {
-    voice::state() != VState::Idle
-}
-
 fn pinned() -> bool {
     input::is_open()
-        || voice_busy()
-        || gemini::CHAT.lock().unwrap().status == Status::Waiting
         || UI.with(|u| u.borrow().pin_open || u.borrow().pin_until.is_some_and(|p| Instant::now() < p))
 }
 
@@ -690,21 +671,9 @@ enum Mood {
     Alert,
     Happy,
     Sleep,
-    Think,
-    Listen(f32),
-    Talk,
 }
 
 fn mood(media: Option<&Media>, busy: Option<CState>) -> Mood {
-    match voice::state() {
-        VState::Listening(l) => return Mood::Listen(l),
-        VState::Sending => return Mood::Think,
-        VState::Speaking => return Mood::Talk,
-        VState::Idle => {}
-    }
-    if gemini::CHAT.lock().unwrap().status == Status::Waiting {
-        return Mood::Think;
-    }
     match busy {
         Some(CState::Permission) => return Mood::Alert,
         Some(CState::Working) => return Mood::Work,
@@ -816,8 +785,6 @@ fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fon
         Mood::Work => (0xFFC7A6, 0xD9663E),
         Mood::Alert => (0xFFD27A, 0xF29D2E),
         Mood::Happy => (0xB9F5B0, 0x3BB25A),
-        Mood::Think => (0xC9D8FF, 0x6C8CFF),
-        Mood::Listen(_) | Mood::Talk => (0xB8F0FF, 0x3CC8F0),
         _ => (0xEAF4FF, 0x7FB8FF),
     };
     let gap = 5.2 * u;
@@ -825,18 +792,12 @@ fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fon
     match md {
         Mood::Music => oy = (t * 4.2).sin() * 0.9 * u,
         Mood::Work => ox = (t * 1.6).sin() * 2.2 * u,
-        Mood::Think => {
-            ox = 1.6 * u;
-            oy = -1.4 * u;
-        }
         Mood::Alert => ox = (t * 22.0).sin() * 0.35 * u,
         _ => {}
     }
     let (ew, mut eh) = match md {
         Mood::Alert => (3.4 * u, 6.4 * u),
         Mood::Work => (3.0 * u, 4.6 * u),
-        Mood::Listen(l) => (3.2 * u, (5.4 + 2.4 * l) * u),
-        Mood::Talk => (3.0 * u, (4.4 + 1.6 * (0.5 + 0.5 * (t * 11.0).sin())) * u),
         _ => (3.0 * u, 5.6 * u),
     };
     // idle gestures only while Nova has nothing else to show
@@ -873,7 +834,7 @@ fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fon
             Gesture::Love => g_love = on,
         }
     }
-    if blink && !matches!(md, Mood::Listen(_) | Mood::Talk) {
+    if blink {
         eh = 0.9 * u;
     }
     for (i, side) in [-1.0f32, 1.0].iter().enumerate() {
@@ -1265,7 +1226,6 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
     // ---- expanded: header, left status column, content, tab bar
     let ae = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
-    let mut gem_max = 0;
     if ae > 0.0 {
         let lt = unsafe { GetLocalTime() };
         let pad = si(22);
@@ -1319,44 +1279,86 @@ fn render_island(h: HWND, e: &Env) -> bool {
             c.text(lbx + si(10), si(158), lbw + 2, si(16), &label, &f.label, WHITE, ae * 0.7, Align::Left);
         }
 
+        // switching tabs: the pill slides over, the content slides in
+        let (prev, tp) = UI.with(|u| {
+            let mut u = u.borrow_mut();
+            if u.tab_drawn != tab {
+                // only when the island is already open, not while it grows
+                if ae >= 1.0 {
+                    u.tab_prev = u.tab_drawn;
+                    u.tab_at = Some(Instant::now());
+                    unsafe {
+                        SetTimer(Some(state::overlay()), T_TABS, 15, None);
+                    }
+                }
+                u.tab_drawn = tab;
+            }
+            let p = u.tab_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / TAB_ANIM_SECS).min(1.0));
+            (u.tab_prev, ease(p))
+        });
+        let prev = if tp >= 1.0 { tab } else { prev };
+
         // tab bar
         let by = eh - si(46);
         let bh = si(32);
         let mut x = ex + pad;
-        // the mic: talk to Nova
-        let talking = voice_busy();
-        let (mic_bg, mic_a, mic_fg) = if talking { (0x3CC8F0, 0.9, BLACK) } else { (WHITE, 0.10, WHITE) };
-        c.fill_rrect(x as f32, by as f32, bh as f32, bh as f32, bh as f32 / 2.0, mic_bg, mic_a * ae);
-        c.text(x, by, bh, bh, ICON_MIC, &f.icon, mic_fg, ae, Align::Center);
-        hits.push((RECT { left: x, top: by, right: x + bh, bottom: by + bh }, Hit::Talk));
-        x += bh + si(10);
         let gear_x = ex + ew - pad - bh;
-        // tabs share the room between mic and gear; the open one widens
-        let sel_extra = c.measure(TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.2), &f.title) + si(14);
+        // tabs share the room left of the gear; the open one widens (and the
+        // one before it narrows back while switching)
+        let extra_of = |c: &Canvas, t: Tab| c.measure(TABS.iter().find(|x| x.0 == t).map_or("", |x| x.2), &f.title) + si(14);
+        let (ex_new, ex_old) = (extra_of(&c, tab), extra_of(&c, prev));
+        let weight = |t: Tab| if t == tab { tp } else if t == prev { 1.0 - tp } else { 0.0 };
+        let sel_extra = ex_new.max(ex_old);
         let room = gear_x - si(10) - x;
         // the ones taken away in the settings stay away (Genel and the open one never)
-        let shown: Vec<_> = TABS.iter().enumerate().filter(|(i, t)| t.0 == Tab::Home || t.0 == tab || e.set.tabs_hidden & (1 << i) == 0).map(|(_, t)| *t).collect();
+        let shown: Vec<_> = TABS.iter().enumerate().filter(|(_, t)| t.0 != Tab::Gemini).filter(|(i, t)| t.0 == Tab::Home || t.0 == tab || e.set.tabs_hidden & (1 << i) == 0).map(|(_, t)| *t).collect();
         let iw = ((room - sel_extra) / shown.len() as i32).min(si(44));
-        let used = iw * shown.len() as i32 + sel_extra;
+        let wid = |t: Tab| iw + if t == tab { (ex_new as f32 * tp) as i32 } else if t == prev { (ex_old as f32 * (1.0 - tp)) as i32 } else { 0 };
+        let used: i32 = shown.iter().map(|t| wid(t.0)).sum();
         x += (room - used) / 2;
+        // the pill glides from the old tab's place to the new one's
+        let mut px = x;
+        let (mut pill_old, mut pill_new) = (None, None);
+        for t in &shown {
+            let w = wid(t.0);
+            if t.0 == prev {
+                pill_old = Some((px, w));
+            }
+            if t.0 == tab {
+                pill_new = Some((px, w));
+            }
+            px += w;
+        }
+        if let Some((nx, nw)) = pill_new {
+            let (ox, ow) = pill_old.unwrap_or((nx, nw));
+            let (lx, lw2) = (lerp(ox as f32, nx as f32, tp), lerp(ow as f32, nw as f32, tp));
+            c.fill_rrect(lx, by as f32, lw2, bh as f32, bh as f32 / 2.0, WHITE, 0.15 * ae);
+        }
         for (tb, icon, name, sym) in shown {
             let sel = tb == tab;
-            let w = iw + if sel { sel_extra } else { 0 };
+            let w = wid(tb);
+            let k = weight(tb);
             let font = if sym { &f.sym } else { &f.icon };
-            if sel {
-                c.fill_rrect(x as f32, by as f32, w as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.15 * ae);
+            if k > 0.0 {
+                // icon and name side by side, the name fading with the width
                 let gw = c.measure(icon, font);
                 let tw2 = c.measure(name, &f.title);
-                let gx = x + (w - gw - si(6) - tw2) / 2;
-                c.text(gx, by, gw + 2, bh, icon, font, WHITE, ae, Align::Left);
-                c.text(gx + gw + si(6), by, tw2 + 2, bh, name, &f.title, WHITE, ae, Align::Left);
+                let gx_full = x + (w - gw - si(6) - tw2) / 2;
+                let gx_icon = x + (w - gw) / 2;
+                let gx = lerp(gx_icon as f32, gx_full as f32, k) as i32;
+                c.text(gx, by, gw + 2, bh, icon, font, WHITE, ae * lerp(0.55, 1.0, k), Align::Left);
+                let nx = gx + gw + si(6);
+                let nw = (x + w - nx - si(4)).min(tw2 + 2);
+                if nw > 0 {
+                    // cut softly while it grows or shrinks, no "…"
+                    c.text_clip(nx, by, nw, bh, nx, tw2 + 2, name, &f.title, WHITE, ae * k * k, if nw < tw2 { si(8) } else { 0 });
+                }
             } else {
                 c.text(x, by, w, bh, icon, font, WHITE, ae * 0.55, Align::Center);
             }
             // a dot on Claude / Nova when something is going on there
             let dot = match tb {
                 Tab::Claude => rim,
-                Tab::Gemini if gemini::CHAT.lock().unwrap().status == Status::Waiting => Some(0x6C8CFF),
                 Tab::Notifs if crate::notifs::UNREAD.load(Ordering::Relaxed) > 0 => Some(0xFF6B6B),
                 _ => None,
             };
@@ -1370,8 +1372,13 @@ fn render_island(h: HWND, e: &Env) -> bool {
         hits.push((RECT { left: gear_x, top: by, right: gear_x + bh, bottom: by + bh }, Hit::Settings));
 
         // content area
-        let ml = ex + pad + lw + si(18);
-        let mr = ex + ew - pad;
+        // the new tab's content slides in from the side of the old one
+        let ix = |t: Tab| TABS.iter().position(|x| x.0 == t).unwrap_or(0);
+        let dx = ((1.0 - tp) * sf(22.0)) as i32 * if ix(tab) >= ix(prev) { 1 } else { -1 };
+
+        let ae = ae * tp;
+        let ml = ex + pad + lw + si(18) + dx;
+        let mr = ex + ew - pad + dx;
         let mt = si(38);
         let mb = by - si(12);
         let mw = mr - ml;
@@ -1394,7 +1401,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let size = |i: usize| (e.set.home_sizes >> (2 * i)) & 3;
                 let mut rows: Vec<Vec<usize>> = Vec::new();
                 let mut open_half: Option<usize> = None;
-                for i in crate::state::order(e.set.home_order, HOME_WIDGETS.len()).into_iter().filter(|&i| size(i) > 0) {
+                for i in crate::state::order(e.set.home_order, HOME_WIDGETS.len()).into_iter().filter(|&i| size(i) > 0 && i != GEMINI_CARD) {
                     if size(i) >= 2 {
                         rows.push(vec![i]);
                     } else if let Some(r) = open_half.take() {
@@ -1456,13 +1463,6 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                 let lim = if us.ready { format!("Claude · 5 sa %{:.0}", us.window_pct * 100.0) } else { "Claude".into() };
                                 mini_text(&mut c, &f, x + si(34), y, w - si(42), h, &lim, &line, ae, e.dpi);
                                 hits.push((r, Hit::Tab(Tab::Claude)));
-                            }
-                            2 => {
-                                c.text(x + si(12), y, si(20), h, SYM_GEMINI, &f.sym, BLUE, ae, Align::Left);
-                                let (t1, t2) = if gemini::has_key() { ("Nova'ya sor", "Ctrl+Alt+G / Space") } else { ("Nova", "Gemini'yi bağla") };
-                                mini_text(&mut c, &f, x + si(34), y, w - si(42), h, t2, t1, ae, e.dpi);
-                                hits.push((r, if gemini::has_key() { Hit::Ask } else { Hit::Settings }));
-                                UI.with(|u| u.borrow_mut().ask_rect = r);
                             }
                             _ => {
                                 // the small info cards: icon, a label and one line
@@ -1598,71 +1598,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     }
                 }
             },
-            Tab::Gemini => {
-                if !gemini::has_key() {
-                    c.text(ml, mt + si(24), mw, si(22), "Nova'nın aklı Gemini", &f.title_big, WHITE, ae, Align::Left);
-                    c.text(ml, mt + si(50), mw, si(18), "Ücretsiz API anahtarını Ayarlar › Asistan'a ekle", &f.sub, WHITE, ae * 0.55, Align::Left);
-                    let (bw, bh3) = (si(130), si(30));
-                    let byy = mt + si(82);
-                    c.fill_rrect(ml as f32, byy as f32, bw as f32, bh3 as f32, sf(15.0), WHITE, 0.14 * ae);
-                    c.text(ml, byy, bw, bh3, "Ayarları aç", &f.title, WHITE, ae, Align::Center);
-                    hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
-                } else {
-                    let chat = gemini::CHAT.lock().unwrap();
-                    let ah = si(32);
-                    let ay = mb - ah;
-                    let area_b = ay - si(8);
-                    let last_q = chat.turns.iter().rev().find(|t| t.0).map(|t| t.1.clone());
-                    let answer = chat.turns.last().filter(|t| !t.0).map(|t| t.1.clone());
-                    let status = chat.status.clone();
-                    let empty = chat.turns.is_empty();
-                    drop(chat);
-                    if let VState::Listening(_) = voice::state() {
-                        c.text(ml, mt + si(20), mw, si(24), "Dinliyorum…", &f.title_big, 0x9EE7FF, ae, Align::Left);
-                        c.text(ml, mt + si(46), mw, si(18), "Konuş, susunca kendim gönderirim", &f.sub, WHITE, ae * 0.5, Align::Left);
-                    } else if empty && status == Status::Idle {
-                        c.text(ml, mt + si(6), mw, si(24), "Bir şey sor", &f.title_big, WHITE, ae, Align::Left);
-                        c.text(ml, mt + si(32), mw, si(18), "Çeviri, tarif, kısa bir hesap, kod sorusu…", &f.sub, WHITE, ae * 0.5, Align::Left);
-                        let hint = if e.set.wake { "\"Nova\" de ya da mikrofona bas" } else { "Mikrofona bas ya da Ctrl+Alt+Space" };
-                        c.text(ml, mt + si(52), mw, si(18), hint, &f.small, WHITE, ae * 0.4, Align::Left);
-                    } else {
-                        let mut y = mt;
-                        if let Some(q) = &last_q {
-                            c.text(ml, y, mw, si(18), &format!("Sen: {q}"), &f.sub, WHITE, ae * 0.45, Align::Left);
-                            y += si(22);
-                        }
-                        match &status {
-                            Status::Waiting => {
-                                let n = ((secs() * 3.0) as usize % 3) + 1;
-                                let txt = format!("Düşünüyor{}", ".".repeat(n));
-                                c.text(ml, y, mw, si(20), &txt, &f.body, BLUE, ae, Align::Left);
-                            }
-                            Status::Error(msg) => c.text(ml, y, mw, si(20), msg, &f.body, 0xFF8A80, ae, Align::Left),
-                            Status::Idle => {
-                                if let Some(a) = &answer {
-                                    let box_h = area_b - y;
-                                    let full = c.measure_wrap(a, &f.body, mw);
-                                    gem_max = (full - box_h).max(0);
-                                    let scroll = UI.with(|u| u.borrow().gem_scroll).min(gem_max);
-                                    c.text_wrap(ml, y, mw, box_h, scroll, a, &f.body, WHITE, ae * 0.92, si(14));
-                                }
-                            }
-                        }
-                    }
-                    let pw2 = mw - ah - si(8);
-                    c.fill_rrect(ml as f32, ay as f32, pw2 as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
-                    c.text(ml + si(14), ay, si(20), ah, SYM_GEMINI, &f.sym, BLUE, ae, Align::Left);
-                    c.text(ml + si(36), ay, pw2 - si(70), ah, "Nova'ya yaz…", &f.sub, WHITE, ae * 0.5, Align::Left);
-                    c.text(ml + pw2 - si(34), ay, si(24), ah, ICON_SEND, &f.icon, WHITE, ae * 0.6, Align::Center);
-                    let ask = RECT { left: ml, top: ay, right: ml + pw2, bottom: ay + ah };
-                    hits.push((ask, Hit::Ask));
-                    UI.with(|u| u.borrow_mut().ask_rect = ask);
-                    let bx = mr - ah;
-                    c.fill_rrect(bx as f32, ay as f32, ah as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
-                    c.text(bx, ay, ah, ah, ICON_CLEAR, &f.icon, WHITE, ae * 0.6, Align::Center);
-                    hits.push((RECT { left: bx, top: ay, right: bx + ah, bottom: ay + ah }, Hit::ClearChat));
-                }
-            }
+            // the old Nova tab: never shown
+            Tab::Gemini => {}
             Tab::System => {
                 let s = sysmon::get();
                 if !s.ready {
@@ -2222,36 +2159,6 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             }
                         }
                     }
-                    3 => {
-                        let job = gemini::JOB.lock().unwrap().as_ref().map(|j| (j.action, j.status.clone(), j.out.clone()));
-                        let src = latest_text();
-                        head(&mut c, &mut hits, "AI işlemleri", "Son kopyaladığın metne uygulanır");
-                        let top = mt + si(32);
-                        let gap = si(6);
-                        let n = gemini::ACTIONS.len() as i32;
-                        let bw = (mw - gap * (n - 1)) / n;
-                        let bh = si(26);
-                        for (i, (name, _)) in gemini::ACTIONS.iter().enumerate() {
-                            let x = ml + i as i32 * (bw + gap);
-                            let on = job.as_ref().is_some_and(|j| j.0 == i);
-                            c.fill_rrect(x as f32, top as f32, bw as f32, bh as f32, sf(13.0), if on { orange } else { WHITE }, if on { 0.3 } else { 0.1 } * ae);
-                            c.text(x, top, bw, bh, name, &f.title, WHITE, ae, Align::Center);
-                            hits.push((RECT { left: x, top, right: x + bw, bottom: top + bh }, Hit::AiAct(i)));
-                        }
-                        let ry = top + bh + si(8);
-                        let rhh = mb - ry;
-                        card(&mut c, ml, ry, mw, rhh, sf(10.0), ae);
-                        let (msg, a) = match &job {
-                            Some((_, Status::Waiting, _)) => ("Nova düşünüyor…".to_string(), 0.6),
-                            Some((_, Status::Error(e), _)) => (e.clone(), 0.8),
-                            Some((_, _, out)) => (out.clone(), 0.95),
-                            None => match &src {
-                                Some(s) => (format!("Panodaki metin: {}", s.chars().take(200).collect::<String>().replace('\n', " ")), 0.5),
-                                None => ("Önce bir metin kopyala, sonra yukarıdan bir işlem seç. Sonuç panoya kopyalanır.".into(), 0.5),
-                            },
-                        };
-                        c.text_wrap(ml + si(10), ry + si(6), mw - si(20), rhh - si(12), 0, &msg, &f.body, WHITE, ae * a, si(10));
-                    }
                     _ => {
                         let tl = tools::TOOLS.lock().unwrap();
                         let (awake, color, calc, sw, sw_run, rec, memo) =
@@ -2263,15 +2170,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         };
                         let pin = UI.with(|u| u.borrow().pin_open);
                         let nclips = extras::CLIPS.lock().unwrap().len();
-                        let (ai_req, ai_tok) = gemini::usage();
-                        let ai_busy = gemini::JOB.lock().unwrap().as_ref().is_some_and(|j| j.status == Status::Waiting);
                         let ping_txt = match ping_hist.last() {
                             _ if !ping_on => "1.1.1.1 · kapalı".to_string(),
                             Some(Some(ms)) => format!("{ms} ms"),
                             Some(None) => "Bağlantı yok".into(),
                             None => "Ölçülüyor…".into(),
                         };
-                        let tok = if ai_tok >= 1000 { format!("{},{}K", ai_tok / 1000, ai_tok % 1000 / 100) } else { ai_tok.to_string() };
                         // (icon, name, status line, lit, action)
                         let tiles: [(&str, &str, String, bool, ToolAct); 16] = [
                             ("\u{E706}", "Uyanık tut", if awake { "Açık · uyumaz".into() } else { "Ctrl+Alt+C".into() }, awake, ToolAct::Awake),
@@ -2284,16 +2188,17 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             ("\u{E74D}", "Panoyu sil", format!("{nclips} öğe"), false, ToolAct::ClearClips),
                             ("\u{E714}", "Ekran kaydı", "Win+Alt+R".into(), false, ToolAct::Record),
                             ("\u{E701}", "Ping", ping_txt, ping_on, ToolAct::Ping),
-                            ("\u{E8C1}", "Çevir", if ai_busy { "Çevriliyor…".into() } else { "Panodaki metni".into() }, ai_busy, ToolAct::Translate),
-                            ("\u{E945}", "AI işlemleri", "Özetle, düzelt…".into(), false, ToolAct::Ai),
+                            // 10, 11: the API tools, gone (see tools::GONE); kept so saved orders stay right
+                            ("", "", String::new(), false, ToolAct::Back),
+                            ("", "", String::new(), false, ToolAct::Back),
                             ("\u{E9E9}", "Ses karıştırıcı", "Uygulama sesleri".into(), false, ToolAct::Mixer),
                             ("\u{E7FC}", "Oyunlar", "Steam · Epic".into(), false, ToolAct::Games),
-                            ("\u{E9D2}", "AI kullanımı", format!("Bugün {ai_req} istek · {tok}"), false, ToolAct::AiUsage),
-                            ("\u{E8BD}", "AI sohbet", "Nova".into(), false, ToolAct::AiChat),
+                            ("", "", String::new(), false, ToolAct::Back),
+                            ("", "", String::new(), false, ToolAct::Back),
                         ];
                         let hidden = e.set.tools_hidden;
                         let mut slots: Vec<_> = tiles.into_iter().map(Some).collect();
-                        let tiles: Vec<_> = crate::state::order(e.set.tool_order, slots.len()).into_iter().filter(|&i| hidden & (1 << i) == 0).filter_map(|i| slots[i].take()).collect();
+                        let tiles: Vec<_> = crate::state::order(e.set.tool_order, slots.len()).into_iter().filter(|&i| hidden & (1 << i) == 0 && !tools::GONE.contains(&i)).filter_map(|i| slots[i].take()).collect();
                         let cols = e.set.tool_cols.clamp(3, 5) as i32;
                         let per_page = cols as usize * 2;
                         let pages = tiles.len().div_ceil(per_page).max(1);
@@ -2625,8 +2530,6 @@ fn render_island(h: HWND, e: &Env) -> bool {
         u.hits = hits;
         u.isl_origin = POINT { x: x0, y: y0 };
         u.notch = RECT { left: x0 + pxi, top: y0, right: x0 + pxi + pwi, bottom: y0 + ph as i32 };
-        u.gem_max = gem_max;
-        u.gem_scroll = u.gem_scroll.min(gem_max);
     });
 
     // sample system usage only while someone looks at it
@@ -2748,14 +2651,7 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
             None => ("—".into(), "CİHAZ YOK".into(), grey),
         },
         Tab::Home | Tab::Gemini => {
-            let (lbl, col) = match voice::state() {
-                VState::Listening(_) => ("DİNLİYOR", 0x3CC8F0),
-                VState::Sending => ("DÜŞÜNÜYOR", 0x6C8CFF),
-                VState::Speaking => ("KONUŞUYOR", 0x3CC8F0),
-                VState::Idle if gemini::CHAT.lock().unwrap().status == Status::Waiting => ("DÜŞÜNÜYOR", 0x6C8CFF),
-                VState::Idle => ("HAZIR", green),
-            };
-            (state::BUDDY.into(), lbl.into(), col)
+            (state::BUDDY.into(), "HAZIR".into(), green)
         }
     }
 }
@@ -3135,45 +3031,6 @@ fn on_claude(h: HWND, json: &str) {
     settings_win::refresh();
 }
 
-/// An answer arrived, the text box closed, or the voice changed state.
-fn on_gemini() {
-    let (st, turns) = {
-        let c = gemini::CHAT.lock().unwrap();
-        (c.status.clone(), c.turns.len())
-    };
-    let vb = voice_busy();
-    if vb && !state::paused() && state::settings().island() {
-        // talking to Nova opens the island on her tab
-        let need = UI.with(|u| {
-            let u = u.borrow();
-            u.tab != Tab::Gemini || u.target < 1.0
-        });
-        if need {
-            open_island(Tab::Gemini);
-        }
-    }
-    let answered = st != Status::Waiting && !input::is_open() && !vb;
-    UI.with(|u| {
-        let mut u = u.borrow_mut();
-        u.last_active = Instant::now();
-        if st == Status::Waiting {
-            u.gem_scroll = 0;
-        }
-        // only a new answer (or error) holds the island open, not every voice or AI update
-        let err = matches!(st, Status::Error(_));
-        let fresh = answered && (turns, err) != u.gem_seen && (turns > u.gem_seen.0 || err);
-        if answered {
-            u.gem_seen = (turns, err);
-        }
-        if fresh && u.tab == Tab::Gemini && u.t > 0.0 {
-            // leave the answer up for a while even without the mouse
-            u.pin_until = Some(Instant::now() + Duration::from_secs(if u.isl_hover.is_some() { 1 } else { 25 }));
-        }
-    });
-    maybe_collapse();
-    render();
-}
-
 /// A tool from its tile or its Ctrl+Alt shortcut.
 fn tool(a: ToolAct, hotkey: bool) {
     let h = state::overlay();
@@ -3224,8 +3081,6 @@ fn tool(a: ToolAct, hotkey: bool) {
         ToolAct::ClearClips => extras::clear_clips(),
         ToolAct::Record => tools::record_screen(),
         ToolAct::Ping => tools::ping_toggle(),
-        ToolAct::Translate => ai_action(0),
-        ToolAct::Ai => tool_view(3),
         ToolAct::Mixer => {
             tool_view(1);
             audio::WANT_MIX.store(true, Ordering::Relaxed);
@@ -3237,10 +3092,6 @@ fn tool(a: ToolAct, hotkey: bool) {
             }
             tool_view(2);
         }
-        ToolAct::AiUsage => unsafe {
-            ShellExecuteW(None, w!("open"), w!("https://aistudio.google.com/usage"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-        },
-        ToolAct::AiChat => UI.with(|u| u.borrow_mut().tab = Tab::Gemini),
         ToolAct::Back => tool_view(0),
         ToolAct::NextPage => UI.with(|u| {
             let mut u = u.borrow_mut();
@@ -3479,7 +3330,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     }
 }
 /// Genel's cards, in their order; settings sizes each one.
-pub const HOME_WIDGETS: [&str; 11] = ["Müzik", "Claude", "Nova", "Takvim", "Hava", "Futbol", "Sistem", "Piller", "Sayaç", "Bildirimler", "Yapılacaklar"];
+pub const HOME_WIDGETS: [&str; 11] = ["Müzik", "Claude", "Gemini", "Takvim", "Hava", "Futbol", "Sistem", "Piller", "Sayaç", "Bildirimler", "Yapılacaklar"];
 
 /// A weather code as a Segoe UI Symbol glyph and its color.
 fn wx_glyph(code: u32, day: bool) -> (&'static str, u32) {
@@ -3527,6 +3378,11 @@ fn todo_due(t: &crate::todo::Todo, today: i64, now: i32) -> (String, u32) {
 pub const HOME_DEFAULT: u32 = 2 | (1 << 2) | (1 << 4);
 
 /// Tab names in the bar's order, for the settings.
+/// The old Nova tab in TABS and its Genel card: gone, but their places stay
+/// so saved orders, sizes and hidden bits keep meaning the same things.
+pub const GEMINI_TAB: usize = 3;
+pub const GEMINI_CARD: usize = 2;
+
 pub fn tab_names() -> Vec<&'static str> {
     TABS.iter().map(|t| t.2).collect()
 }
@@ -3650,24 +3506,6 @@ fn tool_view(v: u8) {
     });
 }
 
-/// The newest text in the clipboard history.
-fn latest_text() -> Option<String> {
-    extras::CLIPS.lock().unwrap().iter().find_map(|c| match c {
-        extras::Clip::Text(t) if !t.trim().is_empty() => Some(t.clone()),
-        _ => None,
-    })
-}
-
-fn ai_action(i: usize) {
-    match latest_text() {
-        Some(t) => {
-            gemini::transform(i, t);
-            tool_view(3);
-        }
-        None => tray::balloon(state::overlay(), "Panoda metin yok", "Önce bir metin kopyala, sonra tekrar dene"),
-    }
-}
-
 fn open_island(tab: Tab) {
     set_clickthru(false);
     let start = UI.with(|u| {
@@ -3731,10 +3569,6 @@ fn maybe_collapse() {
             SetTimer(Some(state::overlay()), T_ANIM, 15, None);
         }
     }
-}
-
-fn open_ask() {
-    open_input(Purpose::Gemini);
 }
 
 /// A to-do was typed: the Yapılacaklar tab asks for its date and time.
@@ -3843,8 +3677,6 @@ fn on_hover(h: HWND) {
                 let sessions = claude::snapshot();
                 u.tab = if headline(&sessions).is_some() {
                     Tab::Claude
-                } else if gemini::CHAT.lock().unwrap().status == Status::Waiting {
-                    Tab::Gemini
                 } else {
                     Tab::Home
                 };
@@ -3903,17 +3735,12 @@ fn anim_step(h: HWND) {
             let _ = KillTimer(Some(h), T_ANIM);
             if t >= 1.0 {
                 SetTimer(Some(h), T_PROGRESS, 500, None);
-                let ask = UI.with(|u| std::mem::take(&mut u.borrow_mut().ask_after_open));
-                if ask {
-                    open_ask();
-                }
                 if UI.with(|u| std::mem::take(&mut u.borrow_mut().calc_after_open)) {
                     open_input(Purpose::Calc);
                 }
             } else {
                 let _ = KillTimer(Some(h), T_PROGRESS);
                 input::close();
-                UI.with(|u| u.borrow_mut().gem_scroll = 0);
                 render_island_frame();
             }
         }
@@ -4245,9 +4072,6 @@ fn on_click(h: HWND, lp: LPARAM) {
         Some(Hit::NotifClear) => {
             crate::notifs::clear();
             render_island_frame();
-        }        Some(Hit::AiAct(i)) => {
-            ai_action(i);
-            render_island_frame();
         }
         Some(Hit::CalPrev | Hit::CalNext) => {
             let d = if matches!(hit, Some(Hit::CalPrev)) { -1 } else { 1 };
@@ -4285,13 +4109,6 @@ fn on_click(h: HWND, lp: LPARAM) {
             if tab == Tab::Notifs {
                 crate::notifs::seen();
             }
-            render();
-        }
-        Some(Hit::Ask) => open_input(Purpose::Gemini),
-        Some(Hit::Talk) => talk(),
-        Some(Hit::ClearChat) => {
-            gemini::clear();
-            UI.with(|u| u.borrow_mut().gem_scroll = 0);
             render();
         }
         Some(Hit::Settings) => {
@@ -4370,11 +4187,6 @@ fn on_click(h: HWND, lp: LPARAM) {
 
 fn on_wheel(h: HWND, wp: WPARAM) {
     let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
-    let gem = h == state::island()
-        && UI.with(|u| {
-            let u = u.borrow();
-            u.tab == Tab::Gemini && u.t >= 1.0
-        });
     let list = h == state::island()
         && UI.with(|u| {
             let u = u.borrow();
@@ -4408,42 +4220,15 @@ fn on_wheel(h: HWND, wp: WPARAM) {
         render_island_frame();
         return;
     }
-    if gem {
-        let dpi = UI.with(|u| u.borrow().env.map_or(96, |e| e.dpi)) as i32;
-        UI.with(|u| {
-            let mut u = u.borrow_mut();
-            let step = 40 * dpi / 96 * if delta < 0 { 1 } else { -1 };
-            u.gem_scroll = (u.gem_scroll + step).clamp(0, u.gem_max);
-        });
-        render_island_frame();
-    } else if h != state::island() || UI.with(|u| u.borrow().t) <= 0.0 {
+    if h != state::island() || UI.with(|u| u.borrow().t) <= 0.0 {
         // only the closed island and the strip skip tracks; open tabs never do
         state::media_cmd(if delta < 0 { Cmd::Next } else { Cmd::Prev });
     }
 }
 
-/// Mic button / Ctrl+Alt+Space: ask by voice (again to stop Nova talking).
-fn talk() {
-    if !gemini::has_key() {
-        if state::settings().island() {
-            open_island(Tab::Gemini);
-        } else {
-            settings_win::open();
-        }
-        return;
-    }
-    if voice::state() == VState::Speaking {
-        voice::stop_speaking();
-        return;
-    }
-    voice::listen();
-}
-
 // ---- menu -------------------------------------------------------------------
 
 const ID_SETTINGS: usize = 1;
-const ID_ASK: usize = 2;
-const ID_TALK: usize = 3;
 const ID_TOGGLE: usize = 10;
 const ID_PREV: usize = 11;
 const ID_NEXT: usize = 12;
@@ -4457,8 +4242,6 @@ fn show_menu(h: HWND) {
         let set = state::settings();
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(m, MF_STRING, ID_SETTINGS, &windows::core::HSTRING::from(&*crate::i18n::t("Ayarlar…")));
-        let _ = AppendMenuW(m, MF_STRING, ID_ASK, &windows::core::HSTRING::from(&*crate::i18n::t("Nova'ya yaz\tCtrl+Alt+G")));
-        let _ = AppendMenuW(m, MF_STRING, ID_TALK, &windows::core::HSTRING::from(&*crate::i18n::t("Nova'ya sesli sor\tCtrl+Alt+Space")));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, ID_TOGGLE, &windows::core::HSTRING::from(&*crate::i18n::t("Oynat / Duraklat")));
         let _ = AppendMenuW(m, MF_STRING, ID_PREV, &windows::core::HSTRING::from(&*crate::i18n::t("Önceki parça")));
@@ -4479,8 +4262,6 @@ fn show_menu(h: HWND) {
 
         match cmd {
             ID_SETTINGS => settings_win::open(),
-            ID_ASK => ask_anywhere(),
-            ID_TALK => talk(),
             ID_TOGGLE => state::media_cmd(Cmd::Toggle),
             ID_PREV => state::media_cmd(Cmd::Prev),
             ID_NEXT => state::media_cmd(Cmd::Next),
@@ -4496,30 +4277,6 @@ fn show_menu(h: HWND) {
             }
             _ => {}
         }
-    }
-}
-
-/// Ctrl+Alt+G: open the island on Nova's tab with the text box ready.
-fn ask_anywhere() {
-    let set = state::settings();
-    if !set.island() || state::paused() {
-        settings_win::open();
-        return;
-    }
-    if !gemini::has_key() {
-        open_island(Tab::Gemini);
-        return;
-    }
-    let open = UI.with(|u| {
-        let mut u = u.borrow_mut();
-        u.pin_until = Some(Instant::now() + Duration::from_secs(4));
-        u.t >= 1.0 && u.tab == Tab::Gemini
-    });
-    if open {
-        open_ask();
-    } else {
-        UI.with(|u| u.borrow_mut().ask_after_open = true);
-        open_island(Tab::Gemini);
     }
 }
 
@@ -4559,9 +4316,10 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             render();
             settings_win::refresh();
         }
-        state::WM_APP_GEMINI | state::WM_APP_VOICE => {
-            on_gemini();
-            settings_win::refresh();
+        // the text box closed
+        state::WM_APP_GEMINI => {
+            maybe_collapse();
+            render();
         }
         state::WM_APP_AUDIO => {
             if UI.with(|u| u.borrow().t > 0.0) {
@@ -4582,8 +4340,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         state::WM_APP_QUIT => {
             let _ = DestroyWindow(state::overlay());
         }
-        WM_HOTKEY if wp.0 as i32 == HOTKEY_ASK => ask_anywhere(),
-        WM_HOTKEY if wp.0 as i32 == HOTKEY_TALK => talk(),
         WM_HOTKEY => {
             if let Some((_, _, act)) = HOTKEY_TOOLS.iter().find(|t| t.0 == wp.0 as i32) {
                 tool(*act, true);
@@ -4654,9 +4410,6 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     let _ = KillTimer(Some(h), T_TIMER);
                     tray::balloon(h, "Süre doldu", "Odak süren bitti, biraz mola ver.");
                     crate::notifs::push(crate::notifs::Icon::Timer, "Süre doldu", "Odak süren bitti, biraz mola ver.", None);
-                    if state::settings().speak {
-                        voice::speak("Süre doldu. Biraz mola ver.");
-                    }
                 } else if !extras::TIMER.lock().unwrap().running() && !tools::ticking() {
                     let _ = KillTimer(Some(h), T_TIMER);
                 }
@@ -4664,6 +4417,14 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             T_FLASH => {
                 let _ = KillTimer(Some(h), T_FLASH);
+                render_island_frame();
+            }
+            T_TABS => {
+                let done = UI.with(|u| u.borrow().tab_at.is_none_or(|t| t.elapsed().as_secs_f32() >= TAB_ANIM_SECS));
+                if done {
+                    let _ = KillTimer(Some(h), T_TABS);
+                    UI.with(|u| u.borrow_mut().tab_at = None);
+                }
                 render_island_frame();
             }
             T_GOAL => {
@@ -4796,7 +4557,7 @@ pub fn run() {
         let _ = state::MEDIA_TX.set(media::spawn());
         let _ = state::BATT_TX.set(battery::spawn());
         sysmon::spawn();
-        voice::spawn();
+        state::forget_gemini_key();
         extras::spawn_calendar();
         audio::spawn();
         crate::football::spawn();
@@ -4805,8 +4566,6 @@ pub fn run() {
         extras::spawn_weather();
         crate::update::spawn();
         extras::watch_clipboard(h);
-        let _ = RegisterHotKey(Some(h), HOTKEY_ASK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G' as u32);
-        let _ = RegisterHotKey(Some(h), HOTKEY_TALK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
         for (id, key, _) in HOTKEY_TOOLS {
             let _ = RegisterHotKey(Some(h), id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key as u32);
         }
@@ -4822,7 +4581,6 @@ pub fn run() {
                 u.tab = match p.as_str() {
                     "music" => Tab::Music,
                     "claude" => Tab::Claude,
-                    "gemini" => Tab::Gemini,
                     "system" => Tab::System,
                     "timer" => Tab::Timer,
                     "calendar" => Tab::Calendar,
@@ -4880,10 +4638,6 @@ pub fn run() {
                 home_scored: false,
                 at: Instant::now() + Duration::from_secs(3),
             });
-        }
-        // TEPE_ASK="..." sends one typed question at start (testing)
-        if let Ok(q) = std::env::var("TEPE_ASK") {
-            gemini::ask(&q);
         }
         SetTimer(Some(h), T_LAYOUT, 2000, None);
         SetTimer(Some(h), T_BLINK, 3700, None);

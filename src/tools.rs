@@ -3,6 +3,10 @@
 //! recording and a ping monitor.
 
 /// The Araçlar tiles in their order on the island; settings can hide each one.
+/// Tiles taken out (the Gemini API ones); their places stay so saved
+/// orders and hidden bits keep meaning the same tiles.
+pub const GONE: [usize; 4] = [10, 11, 14, 15];
+
 pub const TOOL_NAMES: [&str; 16] = [
     "Uyanık tut", "Ekran al", "Renk seç", "Hesapla", "Kronometre", "Ses kaydı", "Adayı sabitle", "Panoyu sil",
     "Ekran kaydı", "Ping", "Çevir", "AI işlemleri", "Ses karıştırıcı", "Oyunlar", "AI kullanımı", "AI sohbet",

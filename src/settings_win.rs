@@ -39,15 +39,10 @@ enum Act {
     ToolMove(u32, bool),
     Teams,
     Lyrics,
-    GeminiKey,
-    GeminiGet,
-    GeminiRemove,
     Calendar,
     CalendarDel(usize),
     Holidays,
     CalendarHelp,
-    Wake,
-    Speak,
     GameHide,
     Side(bool),
     Expand,
@@ -79,10 +74,13 @@ const HEIGHT: i32 = 620;
 const SIDE_W: i32 = 220;
 
 /// (icon, title, subtitle)
+/// kept in PAGES so the other pages keep their numbers
+const ASSISTANT_PAGE: usize = 2;
+
 const PAGES: [(&str, &str, &str); 10] = [
     ("\u{E790}", "Görünüm", "Tepe nerede ve nasıl görünsün"),
     ("\u{E8D6}", "İçerik", "Kapak, sözler ve pil bilgileri"),
-    ("\u{E99A}", "Asistan", "Nova: Gemini ile çalışan sesli asistan"),
+    ("\u{E99A}", "Asistan", "Gemini, Google hesabınla; API anahtarı gerekmez"),
     ("\u{E787}", "Takvim", "Telefonundaki takvimi adada gör"),
     ("\u{E943}", "Claude Code", "Claude'un ne yaptığını adada gör"),
     ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
@@ -372,6 +370,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
     p.c.clear(0xFF00_0000 | BG);
     let set = state::settings();
     let page = PAGE.with(|p| p.get()).min(PAGES.len() - 1);
+    let page = if page == ASSISTANT_PAGE { 0 } else { page };
 
     // ---- sidebar
     p.c.fill_rrect(0.0, 0.0, side as f32, ch as f32, 0.0, SIDE, 1.0);
@@ -384,11 +383,15 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         p.c.fill_rrect(ex, ly as f32 + p.sf(11.0), p.sf(5.0), p.sf(13.0), p.sf(2.5), 0xEAF4FF, 1.0);
     }
     p.c.text(lx + u + s(12), ly - s(2), s(150), s(24), "Tepe", &p.f_h2, WHITE, 1.0, Align::Left);
-    p.c.text(lx + u + s(12), ly + s(20), s(150), s(18), "Asistanın: Nova", &p.f_sub, WHITE, 0.55, Align::Left);
+    p.c.text(lx + u + s(12), ly + s(20), s(150), s(18), "Ekranın tepesinde", &p.f_sub, WHITE, 0.55, Align::Left);
 
     let mut ny = s(86);
     let nh = s(38);
     for (i, (icon, title, _)) in PAGES.iter().enumerate() {
+        // the Asistan page went away with Gemini
+        if i == ASSISTANT_PAGE {
+            continue;
+        }
         let (nx, nw) = (s(10), side - s(20));
         if i == page {
             p.c.fill_rrect(nx as f32, ny as f32, nw as f32, nh as f32, p.sf(6.0), 0x2D2D2D, 1.0);
@@ -521,29 +524,6 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             }
             p.card(&mut y, rows);
         }
-        2 => {
-            let has = crate::gemini::has_key();
-            let mut rows = vec![row(
-                if has { "Gemini API anahtarı kayıtlı" } else { "Gemini API anahtarı" },
-                Some("Şifreli saklanır; yalnız soru sorunca kullanılır"),
-                Ctrl::Button(if has { "Değiştir" } else { "Anahtar ekle" }, Act::GeminiKey),
-            )];
-            if has {
-                rows.push(row("Anahtarı sil", None, Ctrl::Button("Sil", Act::GeminiRemove)));
-            } else {
-                rows.push(row("Ücretsiz anahtar al", Some("Google AI Studio açılır"), Ctrl::Button("Tarayıcıda aç", Act::GeminiGet)));
-            }
-            let mut wake = row(
-                "\"Nova\" diye seslenince dinlesin",
-                Some("Uyandırma sözcüğü cihazda tanınır; mikrofon açık kalır"),
-                Ctrl::Toggle(set.wake, Act::Wake),
-            );
-            wake.enabled = has;
-            rows.push(wake);
-            rows.push(row("Cevapları sesli oku", Some("Sesli sorulara Türkçe sesle cevap verir"), Ctrl::Toggle(set.speak, Act::Speak)));
-            rows.push(row("Kısayollar", Some("Yazarak sor · sesle sor"), Ctrl::Info("Ctrl+Alt+G  ·  Ctrl+Alt+Space".into(), WHITE)));
-            p.card(&mut y, rows);
-        }
         4 => p.card(
             &mut y,
             vec![
@@ -594,7 +574,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         }
         7 => {
             let names = crate::tools::TOOL_NAMES;
-            let ord = state::order(set.tool_order, names.len());
+            let ord: Vec<usize> = state::order(set.tool_order, names.len()).into_iter().filter(|i| !crate::tools::GONE.contains(i)).collect();
             let last = ord.len() - 1;
             let tools: Vec<Row> = ord
                 .iter()
@@ -617,12 +597,12 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         }
         8 => {
             let names = crate::overlay::tab_names();
-            let chips = names.iter().enumerate().skip(1).map(|(i, n)| (*n, set.tabs_hidden & (1 << i) == 0, Act::TabShow(i as u32))).collect();
+            let chips = names.iter().enumerate().skip(1).filter(|(i, _)| *i != crate::overlay::GEMINI_TAB).map(|(i, n)| (*n, set.tabs_hidden & (1 << i) == 0, Act::TabShow(i as u32))).collect();
             let mut tabs = row("Sekmeler", None, Ctrl::Chips(chips));
             tabs.h = 110;
             p.card(&mut y, vec![tabs]);
             let names = crate::overlay::HOME_WIDGETS;
-            let ord = state::order(set.home_order, names.len());
+            let ord: Vec<usize> = state::order(set.home_order, names.len()).into_iter().filter(|&i| i != crate::overlay::GEMINI_CARD).collect();
             let last = ord.len() - 1;
             let rows = ord
                 .iter()
@@ -731,34 +711,7 @@ fn apply(h: HWND, a: Act) {
             return;
         }
         Act::Lyrics => s.lyrics = !s.lyrics,
-        Act::Wake => s.wake = !s.wake,
-        Act::Speak => s.speak = !s.speak,
         Act::GameHide => s.game_hide = !s.game_hide,
-        Act::GeminiKey => {
-            let mut r = RECT::default();
-            unsafe {
-                let _ = GetWindowRect(h, &mut r);
-            }
-            let dpi = unsafe { GetDpiForWindow(h) };
-            let k = |v: i32| v * dpi as i32 / 96;
-            let mid = (r.top + r.bottom) / 2;
-            let rect = RECT { left: r.left + k(SIDE_W + 28), top: mid - k(22), right: r.right - k(28), bottom: mid + k(22) };
-            crate::input::open(crate::input::Purpose::ApiKey, rect, dpi, Some(h));
-            return;
-        }
-        Act::GeminiGet => {
-            unsafe {
-                windows::Win32::UI::Shell::ShellExecuteW(
-                    Some(h),
-                    w!("open"),
-                    w!("https://aistudio.google.com/apikey"),
-                    windows::core::PCWSTR::null(),
-                    windows::core::PCWSTR::null(),
-                    SW_SHOWNORMAL,
-                );
-            }
-            return;
-        }
         Act::Calendar => {
             // copied from the browser already: one click is enough
             if let Some(u) = crate::extras::clipboard_text(h).filter(|u| crate::extras::looks_like_ical(u)) {
@@ -802,11 +755,6 @@ fn apply(h: HWND, a: Act) {
                     SW_SHOWNORMAL,
                 );
             }
-            return;
-        }
-        Act::GeminiRemove => {
-            crate::gemini::set_key("");
-            refresh();
             return;
         }
         Act::Side(right) => s.bottom_right = right,
