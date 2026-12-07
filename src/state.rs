@@ -146,7 +146,77 @@ pub fn migrate() {
         }
     }
 }
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+/// Settings handed over in %APPDATA%\Tepe\ayarlar-aktar.json are written to
+/// the registry once, then the file is removed. A copy of Tepe started from a
+/// packaged (MSIX) app writes its registry into that app's private hive; this
+/// is how those settings reach the real one.
+/// Format: {"Name": {"t": "dword"|"sz"|"bin", "v": number | text | hex}}
+pub fn import_pending() {
+    // %APPDATA%\Tepe, or where a packaged app's copy of AppData put it
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(d) = std::env::var_os("APPDATA") {
+        paths.push(std::path::PathBuf::from(d).join("Tepe").join("ayarlar-aktar.json"));
+    }
+    if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+        if let Ok(rd) = std::fs::read_dir(std::path::PathBuf::from(d).join("Packages")) {
+            for e in rd.flatten() {
+                paths.push(e.path().join("LocalCache").join("Roaming").join("Tepe").join("ayarlar-aktar.json"));
+            }
+        }
+    }
+    for p in paths {
+        import_file(&p);
+    }
+}
+
+fn import_file(path: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    for (name, v) in &map {
+        let wname: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let pname = PCWSTR(wname.as_ptr());
+        let (kind, data): (REG_VALUE_TYPE, Vec<u8>) = match (v["t"].as_str(), &v["v"]) {
+            (Some("dword"), x) => match x.as_u64() {
+                Some(n) => (REG_DWORD, (n as u32).to_le_bytes().to_vec()),
+                None => continue,
+            },
+            (Some("sz"), x) => match x.as_str() {
+                Some(s) => (REG_SZ, s.encode_utf16().chain(Some(0)).flat_map(|u| u.to_le_bytes()).collect()),
+                None => continue,
+            },
+            (Some("bin"), x) => match x.as_str() {
+                Some(h) if h.len() % 2 == 0 => {
+                    let b: Option<Vec<u8>> = (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok()).collect();
+                    match b {
+                        Some(b) => (REG_BINARY, b),
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
+        unsafe {
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEY, pname, kind.0, Some(data.as_ptr() as *const c_void), data.len() as u32);
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// True inside a packaged (MSIX) app's container, where the registry and
+/// AppData are a private copy that the normal Tepe never sees.
+pub fn in_package() -> bool {
+    let mut len = 0u32;
+    // ERROR_INSUFFICIENT_BUFFER: there is a package name to give
+    unsafe { windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName(&mut len, None) == ERROR_INSUFFICIENT_BUFFER }
+}
+
+/// Starts the logon task (outside any container); true when it ran.
+pub fn run_task() -> bool {
+    schtasks(&["/Run", "/TN", "Tepe"])
+}
+
+const RUN_KEY: PCWSTR =w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 pub fn reg_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let mut v = 0u32;

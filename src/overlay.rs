@@ -236,6 +236,8 @@ enum Hit {
     NotifClear,
     /// Hava: 0 hourly, 1 seven days
     WxSub(u8),
+    /// Futbol list filter: 0 all, 1 live, 2 favourites
+    FbFilter(u8),
     TodoAdd,
     TodoToggle(usize),
     TodoDel(usize),
@@ -287,6 +289,7 @@ struct Ui {
     fb_nav: Vec<FbPage>,
     fb_sub: u8,
     wx_sub: u8,
+    fb_filter: u8,
     /// Nova's chat length and error last seen, to tell a new answer from other news
     gem_seen: (usize, bool),
     cal_sel: Option<i64>,
@@ -336,6 +339,7 @@ impl Default for Ui {
             fb_nav: Vec::new(),
             fb_sub: 0,
             wx_sub: 0,
+            fb_filter: 0,
             gem_seen: (0, false),
             cal_sel: None,
             drag_val: 0.0,
@@ -1302,16 +1306,20 @@ fn render_island(h: HWND, e: &Env) -> bool {
         }
 
         // left column: Nova and one big number
-        let lw = si(140);
-        let lcx = ex + pad + lw / 2;
-        draw_face(&mut c, lcx as f32, si(80) as f32, sf(5.2), md_face, ae, &f);
-        hits.push((RECT { left: lcx - si(50), top: si(44), right: lcx + si(50), bottom: si(116) }, Hit::Face));
-        let (big, label, dot) = left_status(tab, &media, &sessions, &batts);
-        c.text(ex + pad, si(122), lw, si(36), &big, &f.big_left, WHITE, ae, Align::Center);
-        let lbw = c.measure(&label, &f.label);
-        let lbx = lcx - (lbw + si(10)) / 2;
-        c.fill_rrect(lbx as f32, (si(163)) as f32, sf(6.0), sf(6.0), sf(3.0), dot, ae);
-        c.text(lbx + si(10), si(158), lbw + 2, si(16), &label, &f.label, WHITE, ae * 0.7, Align::Left);
+        // (Futbol takes the whole width, like a score app)
+        let wide = tab == Tab::Football;
+        let lw = if wide { -si(18) } else { si(140) };
+        if !wide {
+            let lcx = ex + pad + lw / 2;
+            draw_face(&mut c, lcx as f32, si(80) as f32, sf(5.2), md_face, ae, &f);
+            hits.push((RECT { left: lcx - si(50), top: si(44), right: lcx + si(50), bottom: si(116) }, Hit::Face));
+            let (big, label, dot) = left_status(tab, &media, &sessions, &batts);
+            c.text(ex + pad, si(122), lw, si(36), &big, &f.big_left, WHITE, ae, Align::Center);
+            let lbw = c.measure(&label, &f.label);
+            let lbx = lcx - (lbw + si(10)) / 2;
+            c.fill_rrect(lbx as f32, (si(163)) as f32, sf(6.0), sf(6.0), sf(3.0), dot, ae);
+            c.text(lbx + si(10), si(158), lbw + 2, si(16), &label, &f.label, WHITE, ae * 0.7, Align::Left);
+        }
 
         // tab bar
         let by = eh - si(46);
@@ -2013,17 +2021,43 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             Head(usize, usize),
                             Row(usize, &'a crate::football::Match),
                         }
+                        // filter pills, like a score app's top bar
+                        let filter = UI.with(|u| u.borrow().fb_filter).min(2);
+                        let live_n = ms.iter().filter(|m| m.phase == Phase::Live).count();
+                        let fav_n = ms.iter().filter(|m| m.fav).count();
+                        let pills = [format!("Tümü {}", ms.len()), format!("Canlı {live_n}"), format!("Favoriler {fav_n}")];
+                        let ph = si(22);
+                        let mut px = ml;
+                        for (k, lbl) in pills.iter().enumerate() {
+                            let pw = c.measure(lbl, &f.label) + si(22);
+                            let on = k as u8 == filter;
+                            let col = if k == 1 && live_n > 0 { red } else { WHITE };
+                            c.fill_rrect(px as f32, mt as f32, pw as f32, ph as f32, ph as f32 / 2.0, if on { col } else { WHITE }, if on { 0.22 } else { 0.07 } * ae);
+                            if k == 1 && live_n > 0 {
+                                c.fill_rrect((px + si(9)) as f32, (mt + ph / 2 - si(3)) as f32, sf(6.0), sf(6.0), sf(3.0), red, ae);
+                            }
+                            let tx0 = if k == 1 && live_n > 0 { px + si(8) } else { px };
+                            c.text(tx0, mt, pw, ph, lbl, &f.label, WHITE, ae * if on { 1.0 } else { 0.65 }, Align::Center);
+                            hits.push((RECT { left: px, top: mt, right: px + pw, bottom: mt + ph }, Hit::FbFilter(k as u8)));
+                            px += pw + si(6);
+                        }
+                        let keep = |m: &crate::football::Match| match filter {
+                            1 => m.phase == Phase::Live,
+                            2 => m.fav,
+                            _ => true,
+                        };
+                        let (mt, mh) = (mt + ph + si(8), mh - ph - si(8));
                         let mut order: Vec<usize> = Vec::new();
-                        for m in &ms {
+                        for m in ms.iter().filter(|m| keep(m)) {
                             if !order.contains(&m.league) {
                                 order.push(m.league);
                             }
                         }
                         let mut items = Vec::new();
                         for lg in order {
-                            let n = ms.iter().filter(|m| m.league == lg).count();
+                            let n = ms.iter().filter(|m| m.league == lg && keep(m)).count();
                             items.push(Item::Head(lg, n));
-                            items.extend(ms.iter().enumerate().filter(|(_, m)| m.league == lg).map(|(i, m)| Item::Row(i, m)));
+                            items.extend(ms.iter().enumerate().filter(|(_, m)| m.league == lg && keep(m)).map(|(i, m)| Item::Row(i, m)));
                         }
                         let (hh2, rh) = (si(20), si(38));
                         let height = |it: &Item| if matches!(it, Item::Head(..)) { hh2 } else { rh };
@@ -2043,6 +2077,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         let mut last = items.len();
                         while last > 0 && fits(last - 1) + last - 1 >= items.len() {
                             last -= 1;
+                        }
+                        if items.is_empty() {
+                            let msg = if filter == 1 { "Şu an canlı maç yok" } else { "Favori takımının maçı yok" };
+                            c.text(ml, mt + si(10), mw, si(20), msg, &f.sub, WHITE, ae * 0.5, Align::Left);
                         }
                         let start = UI.with(|u| u.borrow().list_scroll).min(last);
                         UI.with(|u| u.borrow_mut().list_len = last);
@@ -2076,7 +2114,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     c.text(ml + si(6), y + si(18), sw, si(14), &sub, &f.small, WHITE, ae * 0.4, Align::Center);
                                     c.fill_rrect((ml + sw + si(10)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
                                     let tx = ml + sw + si(20);
-                                    let scx = ml + mw * 11 / 20;
+                                    // scores sit in a column at the right, before the star
+                                    let scx = mr - si(34);
                                     let lh = (hgt - si(4)) / 2;
                                     for (row, (name, id, goals, other)) in [(&m.home, &m.home_id, m.hs, m.aws), (&m.away, &m.away_id, m.aws, m.hs)].into_iter().enumerate() {
                                         let ry = y + si(2) + row as i32 * lh;
@@ -2086,16 +2125,17 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                         }
                                         let lost = m.phase == Phase::Done && goals < other;
                                         let fw = if m.phase != Phase::Pre && goals > other { &f.title } else { &f.body };
-                                        c.text(tx + si(20), ry, scx - tx - si(26), lh, name, fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
+                                        c.text(tx + si(20), ry, mw / 2 - si(20), lh, name, fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
                                         if m.phase != Phase::Pre {
                                             let sc = if m.phase == Phase::Live { red } else { WHITE };
                                             c.text(scx - si(24), ry, si(20), lh, &goals.to_string(), &f.title, sc, ae * if lost { 0.55 } else { 1.0 }, Align::Right);
                                         }
                                     }
                                     // the right side: the latest goal, or the favourite's star
-                                    let ix = scx + si(12);
+                                    let ix = tx + mw / 2 + si(6);
                                     let info = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| format!("\u{26BD} {} {}", e.min, e.player.rsplit(' ').next().unwrap_or(""))).unwrap_or_default();
-                                    c.text(ix, y, mr - si(34) - ix, hgt, &info, &f.small, WHITE, ae * 0.55, Align::Left);
+                                    c.text(ix, y, scx - si(36) - ix, hgt, &info, &f.small, WHITE, ae * 0.55, Align::Right);
+                                    c.fill_rrect((scx - si(30)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
                                     let star = if m.fav { "\u{E735}" } else { "\u{E734}" };
                                     c.text(mr - si(30), y, si(24), hgt, star, &f.small_icon, if m.fav { 0xF7B08C } else { WHITE }, ae * if m.fav { 1.0 } else { 0.3 }, Align::Center);
                                     hits.push((RECT { left: ml, top: y, right: mr, bottom: y + hgt }, Hit::FbMatch(*k)));
@@ -4022,6 +4062,14 @@ fn on_click(h: HWND, lp: LPARAM) {
             }
             render_island_frame();
         }
+        Some(Hit::FbFilter(k)) => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.fb_filter = k;
+                u.list_scroll = 0;
+            });
+            render();
+        }
         Some(Hit::FbSub(s)) => {
             UI.with(|u| {
                 let mut u = u.borrow_mut();
@@ -4553,10 +4601,16 @@ pub fn run() {
             }
             return;
         }
+        // started from inside a packaged app (its registry and AppData are a
+        // private copy): run the normal Tepe instead, through the logon task
+        if state::in_package() && std::env::var_os("TEPE_NO_INSTALL").is_none() && state::run_task() {
+            return;
+        }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = EPOCH.set(Instant::now());
         crate::crash::install();
         state::migrate();
+        state::import_pending();
         claude::refresh_hook_path();
         // the exe may have moved: keep the start-with-Windows entry pointing at it
         // (on a thread: schtasks takes a moment)
