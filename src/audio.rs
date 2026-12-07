@@ -93,6 +93,7 @@ pub fn spawn() {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut carry: Option<Op> = None;
+        let mut spot = spotify::Spot::default();
         loop {
             let got = match carry.take() {
                 Some(op) => Ok(op),
@@ -128,6 +129,7 @@ pub fn spawn() {
             let ep: Option<IAudioEndpointVolume> = dev.Activate(CLSCTX_ALL, None).ok();
             let token = state::STATE.lock().unwrap().media.as_ref().map(|m| token(&m.app)).unwrap_or_default();
             let vols = app_volumes(&dev, &token);
+            let is_spot = token == "spotify";
             match op {
                 Some(Op::Master(v)) => {
                     if let Some(ep) = &ep {
@@ -135,6 +137,8 @@ pub fn spawn() {
                         let _ = ep.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
                     }
                 }
+                Some(Op::App(v)) if is_spot && spot.set(v) => {}
+                Some(Op::Nudge(true, d)) if is_spot && spot.get().is_some_and(|cur| spot.set(cur + d)) => {}
                 Some(Op::App(v)) => {
                     for s in &vols {
                         let _ = s.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null());
@@ -199,7 +203,7 @@ pub fn spawn() {
             let new = Levels {
                 master: ep.as_ref().and_then(|e| e.GetMasterVolumeLevelScalar().ok()).unwrap_or(0.0),
                 muted: ep.as_ref().and_then(|e| e.GetMute().ok()).is_some_and(|b| b.as_bool()),
-                app: vols.first().and_then(|s| s.GetMasterVolume().ok()),
+                app: if is_spot { spot.get() } else { None }.or_else(|| vols.first().and_then(|s| s.GetMasterVolume().ok())),
             };
             let changed = {
                 let mut l = LEVELS.lock().unwrap();
@@ -316,6 +320,84 @@ fn pretty(stem: &str) -> String {
         s => {
             let mut c = s.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+/// Spotify keeps its own volume next to the mixer's: the island's music
+/// slider drives that one (through UI Automation), so the two always agree.
+mod spotify {
+    use std::time::{Duration, Instant};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::*;
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, GW_OWNER};
+
+    #[derive(Default)]
+    pub struct Spot {
+        uia: Option<IUIAutomation>,
+        knob: Option<IUIAutomationRangeValuePattern>,
+        tried: Option<Instant>,
+    }
+
+    unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+        (*(lp.0 as *mut Vec<HWND>)).push(h);
+        true.into()
+    }
+
+    unsafe fn window() -> Option<HWND> {
+        let mut all: Vec<HWND> = Vec::new();
+        let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut _ as isize));
+        all.into_iter().find(|&h| {
+            if GetWindowTextLengthW(h) == 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                return false;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            super::exe_stem(pid).is_some_and(|s| s == "spotify")
+        })
+    }
+
+    impl Spot {
+        /// Spotify's own volume slider (0..1), found once and kept.
+        unsafe fn knob(&mut self) -> Option<IUIAutomationRangeValuePattern> {
+            if let Some(k) = &self.knob {
+                if k.CurrentValue().is_ok() {
+                    return Some(k.clone());
+                }
+                self.knob = None;
+            }
+            // Spotify builds its accessibility tree on the first ask: look again later
+            if self.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                return None;
+            }
+            self.tried = Some(Instant::now());
+            if self.uia.is_none() {
+                self.uia = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+            }
+            let uia = self.uia.as_ref()?;
+            let root = uia.ElementFromHandle(window()?).ok()?;
+            let cond = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_SliderControlTypeId.0)).ok()?;
+            let all = root.FindAll(TreeScope_Descendants, &cond).ok()?;
+            for i in 0..all.Length().unwrap_or(0) {
+                let Ok(e) = all.GetElement(i) else { continue };
+                let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) else { continue };
+                if p.CurrentMinimum().ok() == Some(0.0) && p.CurrentMaximum().ok() == Some(1.0) {
+                    self.knob = Some(p.clone());
+                    return Some(p);
+                }
+            }
+            None
+        }
+
+        pub unsafe fn get(&mut self) -> Option<f32> {
+            self.knob()?.CurrentValue().ok().map(|v| v as f32)
+        }
+
+        /// false when Spotify's slider can't be reached (use the mixer instead)
+        pub unsafe fn set(&mut self, v: f32) -> bool {
+            self.knob().is_some_and(|k| k.SetValue(v.clamp(0.0, 1.0) as f64).is_ok())
         }
     }
 }

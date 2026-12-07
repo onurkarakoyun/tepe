@@ -1,6 +1,6 @@
 [package]
 name = "tepe"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 description = "Tepe: ekran??n tepesinde ki??isel asistan Nova; ??ark??, pil, sistem, Claude Code ve Gemini"
 
@@ -52,6 +52,7 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    "Win32_System_Ole",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Graphics_Imaging",
