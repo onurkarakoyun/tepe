@@ -23,6 +23,7 @@ enum Act {
     Mode(u32),
     Accent(u32),
     Size(u32),
+    Lang(u32),
     Gestures,
     ClipMem(u32),
     Monitor(u32),
@@ -88,7 +89,7 @@ const PAGES: [(&str, &str, &str); 10] = [
     ("\u{E909}", "Futbol", "Takip ettiğin lig ve takımların canlı skorları"),
     ("\u{E90F}", "Araçlar", "Sırala ya da kapat; kısayolları yine çalışır"),
     ("\u{E8A9}", "Düzen", "Sekmeler, Genel kartlarının sırası ve boyutu; adada hemen görünür"),
-    ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
+    ("\u{E713}", "Genel\u{200B}", "Başlangıç ve oyun modu"),
 ];
 
 pub fn refresh() {
@@ -462,7 +463,8 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             );
             size.enabled = set.island();
             let gest = row("Göz animasyonları", None, Ctrl::Toggle(set.gestures, Act::Gestures));
-            p.card(&mut y, vec![accent, size, gest]);
+            let lang = row("Dil", Some("Dil · Language"), Ctrl::Seg(vec!["Türkçe", "English"], set.lang.min(1) as usize, vec![Act::Lang(0), Act::Lang(1)]));
+            p.card(&mut y, vec![lang, accent, size, gest]);
         }
         1 => p.card(
             &mut y,
@@ -698,6 +700,7 @@ fn apply(h: HWND, a: Act) {
         Act::Mode(m) => s.mode = m,
         Act::Accent(a) => s.accent = a,
         Act::Size(z) => s.size = z,
+        Act::Lang(l) => s.lang = l,
         Act::Gestures => s.gestures = !s.gestures,
         Act::ClipMem(m) => s.clip_mem = m,
         Act::Monitor(m) => s.monitor = m,
@@ -988,7 +991,7 @@ pub fn open() {
         let x = wa.left + (wa.right - wa.left - ww) / 2;
         // below the island, so changes show on it while the window is open
         let y = (wa.top + (wa.bottom - wa.top - wh) / 2).max(wa.top + s(250)).min(wa.bottom - wh).max(wa.top);
-        let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Tepe Ayarları"), style, x, y, ww, wh, None, None, Some(inst.into()), None)
+        let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), class, &windows::core::HSTRING::from(&*crate::i18n::t("Tepe Ayarları")), style, x, y, ww, wh, None, None, Some(inst.into()), None)
         else {
             return;
         };

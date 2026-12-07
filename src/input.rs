@@ -211,7 +211,7 @@ pub fn open(purpose: Purpose, r: RECT, dpi: u32, owner: Option<HWND>) {
             return;
         };
         let _ = SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 .0 as usize)), Some(LPARAM(1)));
-        let cue: Vec<u16> = hint.encode_utf16().chain(Some(0)).collect();
+        let cue: Vec<u16> = crate::i18n::t(hint).encode_utf16().chain(Some(0)).collect();
         let _ = SendMessageW(edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
         if purpose == Purpose::Teams {
             let cur: Vec<u16> = crate::football::teams().join(", ").encode_utf16().chain(Some(0)).collect();

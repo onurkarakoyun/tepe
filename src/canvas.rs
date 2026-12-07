@@ -504,6 +504,7 @@ impl Canvas {
 /// GDI's DrawText misbehaves on huge strings (a pasted log, a whole file from
 /// the clipboard), so nothing longer than a screenful is ever handed to it.
 fn utf16_capped(s: &str) -> Vec<u16> {
+    let s = &*crate::i18n::t(s);
     const MAX: usize = 4000;
     let mut t: Vec<u16> = s.encode_utf16().take(MAX).collect();
     if t.len() == MAX {

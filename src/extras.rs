@@ -803,6 +803,21 @@ pub fn weather() -> Option<Weather> {
 }
 
 pub fn sky(code: u32) -> &'static str {
+    if crate::i18n::en() {
+        return match code {
+            0 => "Clear",
+            1 | 2 => "Partly cloudy",
+            3 => "Overcast",
+            45 | 48 => "Foggy",
+            51..=57 => "Drizzle",
+            61..=67 => "Rain",
+            71..=77 => "Snow",
+            80..=82 => "Showers",
+            85 | 86 => "Snow showers",
+            95..=99 => "Thunderstorm",
+            _ => "",
+        };
+    }
     match code {
         0 => "Açık",
         1 | 2 => "Parçalı bulutlu",

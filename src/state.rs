@@ -289,6 +289,8 @@ pub struct Settings {
     pub all_goals: bool,
     /// Tepe's own taskbar in place of Windows' one
     pub custom_bar: bool,
+    /// interface language: 0 Türkçe, 1 English
+    pub lang: u32,
 }
 
 pub const CLIP_MB: [u32; 4] = [100, 250, 500, 1000];
@@ -352,6 +354,11 @@ pub fn settings() -> Settings {
         all_goals: g(w!("AllGoals"), false),
         // Tepe's own taskbar is shelved: Windows' bar stays
         custom_bar: false,
+        lang: {
+            let l = reg_dword(KEY, w!("Lang")).unwrap_or(0).min(1);
+            crate::i18n::set(l);
+            l
+        },
     }
 }
 
@@ -406,6 +413,8 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("ToolOrderLo"), s.tool_order as u32);
     set_reg_dword(KEY, w!("ToolOrderHi"), (s.tool_order >> 32) as u32);
     set_reg_dword(KEY, w!("AllGoals"), s.all_goals as u32);
+    set_reg_dword(KEY, w!("Lang"), s.lang);
+    crate::i18n::set(s.lang);
     for (n, v) in [
         (w!("Position"), s.bottom_right),
         (w!("Cover"), s.cover),

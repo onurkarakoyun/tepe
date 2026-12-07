@@ -64,6 +64,7 @@ Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 | **Futbol** | Ayarlar › Futbol | Ligleri seç, favori takımlarını ekle (ör. *Galatasaray*). Anahtar gerekmez. *Gol efektini dene* ile örnek bir gol oynatılır. |
 | **Claude Code** | Ayarlar › Claude Code | *Claude Code'a bağla*, `~/.claude/settings.json`'a async bir hook ekler (önce yedek alır). Claude çalışırken adanın kenarı renklenir. |
 | **Düzen** | Ayarlar › Düzen / Araçlar | Sekmeleri gizle, Genel kartlarını ▲/▼ ile sırala ve boyutla, araçları sırala. Ayarlar açıkken ada açık kalır, değişiklik anında görünür. |
+| **Dil** | Ayarlar › Görünüm › Dil | *Türkçe* ya da *English*. Arayüz anında değişir; English seçilince Nova da İngilizce cevap verir ve İngilizce ses kullanır. |
 
 ## Güncelleme ve kaldırma
 
@@ -145,6 +146,7 @@ Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, 
 | `media.rs` / `lyrics.rs` | Çalan şarkı (Windows medya oturumu) ve lrclib.net sözleri |
 | `audio.rs` | Bilgisayar ve şarkı uygulamasının ses seviyesi |
 | `extras.rs` | Sayaç, pano geçmişi, notlar, takvim (iCal), hava durumu |
+| `i18n.rs` | Arayüz dili: Türkçe metinleri İngilizceye çeviren tablo ve kalıplar, gün/ay adları |
 | `todo.rs` | Yapılacaklar: tarih ayrıştırma, kayıt, zamanı gelince bildirim |
 | `taskbar.rs` | Rafa kalkan Tepe görev çubuğu (kapalı; eski sürümün gizlediği çubuğu geri getirir) |
 | `usage.rs` | Claude Code kullanımı (yerel kayıtlardan) |

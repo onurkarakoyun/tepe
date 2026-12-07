@@ -134,13 +134,7 @@ pub fn kind_name(k: Kind) -> &'static str {
 
 /// Uppercase the Turkish way (i → İ, ı → I).
 fn upper(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'i' => "İ".to_string(),
-            'ı' => "I".to_string(),
-            c => c.to_uppercase().to_string(),
-        })
-        .collect()
+    crate::i18n::upper(s)
 }
 
 fn gb(b: u64) -> String {
@@ -1036,9 +1030,6 @@ struct Compact {
     dim: bool,
 }
 
-const MONTHS: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
-const MONTHS_FULL: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
-const DAYS: [&str; 7] = ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"];
 
 fn greeting(hour: u16) -> &'static str {
     match hour {
@@ -1276,7 +1267,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let hy = si(12);
         let hh = si(16);
         // header: date left, time right, in small caps
-        let date = upper(&format!("{} {:02} {}", DAYS[lt.wDayOfWeek as usize % 7], lt.wDay, MONTHS[(lt.wMonth as usize + 11) % 12]));
+        let date = upper(&format!("{} {:02} {}", crate::i18n::day(lt.wDayOfWeek as usize % 7), lt.wDay, crate::i18n::month((lt.wMonth as usize + 11) % 12)));
         let date = match extras::weather_text() {
             Some(w) => format!("{date}  /  {}", upper(&w)),
             None => date,
@@ -1289,12 +1280,14 @@ fn render_island(h: HWND, e: &Env) -> bool {
         if tab != Tab::Home {
             c.text(ex + ew - pad - si(80), hy, si(80), hh, &clock, &f.label, WHITE, ae * 0.75, Align::Right);
         }
-        // the PC's volume, always at hand next to the clock
+        // the PC's volume: in the header just left of the clock, or on Genel
+        // at the right edge, level with the greeting beside the big clock
+        let vw = si(120);
+        let vol_x = if tab == Tab::Home { ex + ew - pad - vw } else { ex + ew - pad - c.measure(&clock, &f.label) - si(16) - vw };
         {
             let lv = *audio::LEVELS.lock().unwrap();
-            let vw = si(110);
-            let vx = ex + ew - pad - si(80) - si(14) - vw;
-            let (vy, vh) = (hy - si(5), hh + si(10));
+            let vx = vol_x;
+            let (vy, vh) = if tab == Tab::Home { (si(38) + si(17) - (hh + si(10)) / 2, hh + si(10)) } else { (hy - si(5), hh + si(10)) };
             let ic = si(18);
             let icon = if lv.muted { ICON_MUTE } else { ICON_VOL };
             c.text(vx, vy, ic, vh, icon, &f.small_icon, WHITE, ae * 0.7, Align::Center);
@@ -1385,13 +1378,13 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let hm = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
                 c.text(ml - si(2), mt - si(6), si(160), ch2, &hm, &f.clock, WHITE, ae, Align::Left);
                 let gx = ml + c.measure(&hm, &f.clock) + si(14);
-                const DAYS_FULL: [&str; 7] = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"];
-                c.text(gx, mt, mr - gx, si(18), greeting(lt.wHour), &f.title, WHITE, ae * 0.9, Align::Left);
-                let mut day = format!("{}, {} {}", DAYS_FULL[lt.wDayOfWeek as usize % 7], lt.wDay, MONTHS_FULL[(lt.wMonth as usize + 11) % 12]);
+                let gw = vol_x - si(14) - gx;
+                c.text(gx, mt, gw, si(18), greeting(lt.wHour), &f.title, WHITE, ae * 0.9, Align::Left);
+                let mut day = format!("{}, {} {}", crate::i18n::day_full(lt.wDayOfWeek as usize % 7), lt.wDay, crate::i18n::month_full((lt.wMonth as usize + 11) % 12));
                 if let Some(w) = extras::weather_text() {
                     day = format!("{day} · {w}");
                 }
-                c.text(gx, mt + si(18), mr - gx, si(16), &day, &f.sub, WHITE, ae * 0.55, Align::Left);
+                c.text(gx, mt + si(18), gw, si(16), &day, &f.sub, WHITE, ae * 0.55, Align::Left);
                 // the cards picked in the settings: a full one takes a row, halves pair up
                 let size = |i: usize| (e.set.home_sizes >> (2 * i)) & 3;
                 let mut rows: Vec<Vec<usize>> = Vec::new();
@@ -1835,7 +1828,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let gw = si(238);
                     let hh2 = si(20);
                     let gy0 = mt - si(4);
-                    let title = format!("{} {}", MONTHS_FULL[(mm - 1) as usize], yy);
+                    let title = format!("{} {}", crate::i18n::month_full((mm - 1) as usize), yy);
                     c.text(ml + si(26), gy0, gw - si(52), hh2, &title, &f.title, WHITE, ae, Align::Center);
                     for (x, glyph, hit) in [(ml, "\u{E76B}", Hit::CalPrev), (ml + gw - si(24), "\u{E76C}", Hit::CalNext)] {
                         c.fill_rrect(x as f32, gy0 as f32, si(24) as f32, hh2 as f32, sf(10.0), WHITE, 0.08 * ae);
@@ -1878,9 +1871,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let (_, sm, sd) = extras::civil_from_days(sel);
                     let wd = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"][extras::weekday(sel) as usize];
                     let head = match sel - today {
-                        0 => format!("Bugün · {sd} {}", MONTHS_FULL[(sm - 1) as usize]),
-                        1 => format!("Yarın · {sd} {}", MONTHS_FULL[(sm - 1) as usize]),
-                        _ => format!("{sd} {} {wd}", MONTHS_FULL[(sm - 1) as usize]),
+                        0 => format!("Bugün · {sd} {}", crate::i18n::month_full((sm - 1) as usize)),
+                        1 => format!("Yarın · {sd} {}", crate::i18n::month_full((sm - 1) as usize)),
+                        _ => format!("{sd} {} {wd}", crate::i18n::month_full((sm - 1) as usize)),
                     };
                     c.text(rx, gy0, rw, hh2, &head, &f.title, WHITE, ae, Align::Left);
                     let ly0 = gy0 + hh2 + si(6);
@@ -2108,7 +2101,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                         Phase::Pre if m.day == today + 1 => (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE, "Yarın".into()),
                                         Phase::Pre => {
                                             let (_, mo, d) = extras::civil_from_days(m.day);
-                                            (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE, format!("{d} {}", MONTHS[(mo as usize + 11) % 12]))
+                                            (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE, format!("{d} {}", crate::i18n::month((mo as usize + 11) % 12)))
                                         }
                                     };
                                     c.text(ml + si(6), y + si(3), sw, si(16), &when, &f.label, wc, ae, Align::Center);
@@ -2436,7 +2429,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             (lbl, *code, *hr * 60 >= w.sunrise && *hr * 60 < w.sunset, *t, None, *rain)
                         } else {
                             let Some((d, mx, mn, code, rain)) = w.daily.get(k) else { break };
-                            let lbl = if k == 0 { "Bugün".to_string() } else { DAYS[(extras::weekday(*d) as usize + 1) % 7].to_string() };
+                            let lbl = if k == 0 { "Bugün".to_string() } else { crate::i18n::day((extras::weekday(*d) as usize + 1) % 7).to_string() };
                             (lbl, *code, true, *mx, Some(*mn), *rain)
                         };
                         let first = start + k == 0;
@@ -3432,10 +3425,10 @@ fn todo_due(t: &crate::todo::Todo, today: i64, now: i32) -> (String, u32) {
         0 => "Bugün".to_string(),
         1 => "Yarın".to_string(),
         -1 => "Dün".to_string(),
-        2..=6 => DAYS[(extras::weekday(d) as usize + 1) % 7].to_string(),
+        2..=6 => crate::i18n::day((extras::weekday(d) as usize + 1) % 7).to_string(),
         _ => {
             let (_, m, dd) = extras::civil_from_days(d);
-            format!("{dd} {}", MONTHS[(m as usize + 11) % 12])
+            format!("{dd} {}", crate::i18n::month((m as usize + 11) % 12))
         }
     };
     let txt = match t.time {
@@ -3863,7 +3856,7 @@ fn clock_at(t: i64) -> String {
 fn week_at(t: i64) -> String {
     let day = (t + extras::utc_offset() as i64 * 60).div_euclid(86400);
     let wd = extras::weekday(day) as usize;
-    format!("{} {}", ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"][wd % 7], clock_at(t))
+    format!("{} {}", crate::i18n::day((wd + 1) % 7), clock_at(t))
 }
 
 /// Two small meters like Claude's own: the 5-hour window and the week.
@@ -4317,20 +4310,20 @@ fn show_menu(h: HWND) {
         let Ok(m) = CreatePopupMenu() else { return };
         let set = state::settings();
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-        let _ = AppendMenuW(m, MF_STRING, ID_SETTINGS, w!("Ayarlar…"));
-        let _ = AppendMenuW(m, MF_STRING, ID_ASK, w!("Nova'ya yaz\tCtrl+Alt+G"));
-        let _ = AppendMenuW(m, MF_STRING, ID_TALK, w!("Nova'ya sesli sor\tCtrl+Alt+Space"));
+        let _ = AppendMenuW(m, MF_STRING, ID_SETTINGS, &windows::core::HSTRING::from(&*crate::i18n::t("Ayarlar…")));
+        let _ = AppendMenuW(m, MF_STRING, ID_ASK, &windows::core::HSTRING::from(&*crate::i18n::t("Nova'ya yaz\tCtrl+Alt+G")));
+        let _ = AppendMenuW(m, MF_STRING, ID_TALK, &windows::core::HSTRING::from(&*crate::i18n::t("Nova'ya sesli sor\tCtrl+Alt+Space")));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(m, MF_STRING, ID_TOGGLE, w!("Oynat / Duraklat"));
-        let _ = AppendMenuW(m, MF_STRING, ID_PREV, w!("Önceki parça"));
-        let _ = AppendMenuW(m, MF_STRING, ID_NEXT, w!("Sonraki parça"));
+        let _ = AppendMenuW(m, MF_STRING, ID_TOGGLE, &windows::core::HSTRING::from(&*crate::i18n::t("Oynat / Duraklat")));
+        let _ = AppendMenuW(m, MF_STRING, ID_PREV, &windows::core::HSTRING::from(&*crate::i18n::t("Önceki parça")));
+        let _ = AppendMenuW(m, MF_STRING, ID_NEXT, &windows::core::HSTRING::from(&*crate::i18n::t("Sonraki parça")));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 0), ID_MODE, w!("Yalnız görev çubuğu"));
-        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 1), ID_MODE + 1, w!("Yalnız üstte ada"));
-        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 2), ID_MODE + 2, w!("İkisi birden"));
+        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 0), ID_MODE, &windows::core::HSTRING::from(&*crate::i18n::t("Yalnız görev çubuğu")));
+        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 1), ID_MODE + 1, &windows::core::HSTRING::from(&*crate::i18n::t("Yalnız üstte ada")));
+        let _ = AppendMenuW(m, MF_STRING | check(set.mode == 2), ID_MODE + 2, &windows::core::HSTRING::from(&*crate::i18n::t("İkisi birden")));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(m, MF_STRING, ID_REFRESH, w!("Pilleri şimdi yenile"));
-        let _ = AppendMenuW(m, MF_STRING, ID_EXIT, w!("Çıkış"));
+        let _ = AppendMenuW(m, MF_STRING, ID_REFRESH, &windows::core::HSTRING::from(&*crate::i18n::t("Pilleri şimdi yenile")));
+        let _ = AppendMenuW(m, MF_STRING, ID_EXIT, &windows::core::HSTRING::from(&*crate::i18n::t("Çıkış")));
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

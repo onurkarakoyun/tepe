@@ -95,6 +95,7 @@ pub fn set_tip(h: HWND, tip: &str) {
 }
 
 pub fn balloon(h: HWND, title: &str, text: &str) {
+    let (title, text) = (&*crate::i18n::t(title), &*crate::i18n::t(text));
     let mut n = nid(h);
     n.uFlags = NIF_INFO;
     copy(&mut n.szInfoTitle, title);
@@ -113,6 +114,7 @@ pub fn notify_with(h: HWND, title: &str, text: &str, icon: crate::notifs::Icon, 
 
 /// A plain notification (no warning sign), e.g. a goal.
 pub fn notify(h: HWND, title: &str, text: &str) {
+    let (title, text) = (&*crate::i18n::t(title), &*crate::i18n::t(text));
     let mut n = nid(h);
     n.uFlags = NIF_INFO;
     copy(&mut n.szInfoTitle, title);

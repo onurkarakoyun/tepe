@@ -319,7 +319,7 @@ pub fn base64(b: &[u8]) -> String {
 fn say(text: &str) -> Option<MediaPlayer> {
     let synth = SpeechSynthesizer::new().ok()?;
     if let Ok(all) = SpeechSynthesizer::AllVoices() {
-        if let Some(v) = all.into_iter().find(|v| v.Language().is_ok_and(|l| l.to_string().starts_with("tr"))) {
+        if let Some(v) = all.into_iter().find(|v| v.Language().is_ok_and(|l| l.to_string().starts_with(if crate::i18n::en() { "en" } else { "tr" }))) {
             let _ = synth.SetVoice(&v);
         }
     }

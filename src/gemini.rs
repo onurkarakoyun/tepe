@@ -245,7 +245,7 @@ fn call(contents: Vec<Value>, gen: Option<Value>) -> Result<String, String> {
         "system_instruction": {"parts": [{"text": format!(
             "Senin adın Nova; Tepe uygulamasının içindeki kişisel asistansın ve ekranın üstündeki küçük bir panelde iki parlayan gözle görünüyorsun. \
              Kısa ve net cevap ver, gerekmedikçe birkaç cümleyi geçme. Kullanıcının dilinde yaz (genelde Türkçe). \
-             Başlık ve tablo kullanma. Şu an: {}.", now_text())}]},
+             Başlık ve tablo kullanma. Şu an: {}.{}", now_text(), if crate::i18n::en() { " Always answer in English." } else { "" })}]},
         "contents": contents,
     });
     if let Some(g) = gen {
@@ -331,7 +331,7 @@ pub fn transform(action: usize, text: String) {
     state::post(state::WM_APP_GEMINI);
     std::thread::spawn(move || {
         let src: String = text.chars().take(12_000).collect();
-        let contents = vec![json!({"role": "user", "parts": [{"text": format!("{}\n\n---\n{}", ACTIONS[action].1, src)}]})];
+        let contents = vec![json!({"role": "user", "parts": [{"text": format!("{}\n\n---\n{}", crate::i18n::t(ACTIONS[action].1), src)}]})];
         let r = call(contents, None).map(|t| plain(&t));
         let mut j = JOB.lock().unwrap();
         let Some(job) = j.as_mut() else { return };

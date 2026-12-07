@@ -808,12 +808,12 @@ fn app_menu(h: HWND, i: usize) {
         if !wins.is_empty() {
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         }
-        let _ = AppendMenuW(m, MF_STRING, 1, w!("Yeni pencere"));
+        let _ = AppendMenuW(m, MF_STRING, 1, &HSTRING::from(&*crate::i18n::t("Yeni pencere")));
         if !wins.is_empty() {
-            let _ = AppendMenuW(m, MF_STRING, 2, if wins.len() > 1 { w!("Tüm pencereleri kapat") } else { w!("Pencereyi kapat") });
+            let _ = AppendMenuW(m, MF_STRING, 2, &HSTRING::from(&*crate::i18n::t(if wins.len() > 1 { "Tüm pencereleri kapat" } else { "Pencereyi kapat" })));
         }
         if !pinned {
-            let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, w!("Sabitlemek için: Başlat'ta sağ tık › Görev çubuğuna sabitle"));
+            let _ = AppendMenuW(m, MF_STRING | MF_GRAYED, 0, &HSTRING::from(&*crate::i18n::t("Sabitlemek için: Başlat'ta sağ tık › Görev çubuğuna sabitle")));
         }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

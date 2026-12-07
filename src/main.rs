@@ -11,6 +11,7 @@ mod games;
 mod gemini;
 mod hid;
 mod http;
+mod i18n;
 mod input;
 mod install;
 mod lyrics;

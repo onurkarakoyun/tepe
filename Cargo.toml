@@ -1,6 +1,6 @@
 [package]
 name = "tepe"
-version = "0.7.3"
+version = "0.7.4"
 edition = "2021"
 description = "Tepe: ekran??n tepesinde ki??isel asistan Nova; ??ark??, pil, sistem, Claude Code ve Gemini"
 
