@@ -46,6 +46,9 @@ const ORANGE: u32 = 0xFF9A3C;
 const WHITE: u32 = 0xFFFFFF;
 const T_TICK: usize = 1;
 const T_SOON: usize = 2;
+/// steps of opening Windows' hidden icons: Win+B, then Enter
+const T_PEEK_B: usize = 3;
+const T_PEEK_ENTER: usize = 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 #[derive(Clone, Copy, PartialEq, Hash)]
@@ -241,6 +244,15 @@ fn shell_popup() -> bool {
     })
 }
 
+/// Windows' hidden icons panel is showing.
+fn overflow_open() -> bool {
+    unsafe {
+        [w!("TopLevelWindowForOverflowXamlIsland"), w!("NotifyIconOverflowWindow")]
+            .into_iter()
+            .any(|c| FindWindowW(c, PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool()))
+    }
+}
+
 /// A full-screen window (game, video) covers the screen.
 fn fullscreen(mon: &RECT) -> bool {
     unsafe {
@@ -284,7 +296,17 @@ pub fn tick() {
         BAR.with(|b| b.borrow_mut().on = true);
         state::post(state::WM_APP_UPDATE);
     }
-    let peek = BAR.with(|b| b.borrow().peek_until.is_some_and(|p| Instant::now() < p));
+    // the hidden icons are open on Windows' taskbar: keep it up until they close
+    let peek = BAR.with(|b| {
+        let mut b = b.borrow_mut();
+        let Some(until) = b.peek_until else { return false };
+        let started = until - Duration::from_secs(60);
+        let done = Instant::now() >= until || (started.elapsed() > Duration::from_secs(2) && !overflow_open());
+        if done {
+            b.peek_until = None;
+        }
+        !done
+    });
     if let Some(tray) = shell_tray(&mon) {
         unsafe {
             if peek {
@@ -438,7 +460,7 @@ fn scan() {
         let keys: Vec<String> = running.iter().map(|(e, _)| e.clone()).collect();
         b.order.retain(|k| keys.contains(k));
         for k in &keys {
-            if !b.order.contains(k) && !apps.iter().any(|a| &a.key == k) {
+            if !b.order.contains(k) && !apps.iter().any(|a| same_app(a, k)) {
                 b.order.push(k.clone());
             }
         }
@@ -446,7 +468,7 @@ fn scan() {
             apps.push(App { key: k.clone(), launch: k.clone(), pinned: false, wins: Vec::new(), icon: None });
         }
         for (e, w) in &running {
-            if let Some(a) = apps.iter_mut().find(|a| &a.key == e) {
+            if let Some(a) = apps.iter_mut().find(|a| same_app(a, e)) {
                 a.wins.push(*w);
             }
         }
@@ -466,6 +488,21 @@ fn scan() {
         b.apps = apps;
         b.active = active;
     });
+}
+
+/// A running exe belongs to this app: same exe, or a pin named after it
+/// (Discord's shortcut starts Update.exe, the window is Discord.exe).
+fn same_app(a: &App, exe: &str) -> bool {
+    if a.key == exe {
+        return true;
+    }
+    if !a.pinned {
+        return false;
+    }
+    let lnk = a.launch.rsplit('\\').next().unwrap_or(&a.launch).to_lowercase();
+    let lnk = lnk.strip_suffix(".lnk").unwrap_or(&lnk);
+    let s = stem(exe);
+    s.len() >= 3 && (lnk == s || lnk.replace(' ', "") == s)
 }
 
 // ---- icons ------------------------------------------------------------------------------
@@ -644,6 +681,9 @@ fn render(tb: &RECT, dpi: u32, force: bool) {
         };
         let hov = |k: BHit| b.hover == Some(k);
 
+        // a solid bar: nothing behind it shows through
+        c.fill_rrect(0.0, 0.0, w as f32, h as f32, 0.0, 0x0E0E10, 1.0);
+        c.fill_rrect(0.0, 0.0, w as f32, sf(1.0), 0.0, WHITE, 0.06);
         // left: the strip (music, batteries) draws itself on top of this
         if strip_w > 0 {
             pill(&mut c, si(6), strip_w + si(10));
@@ -819,8 +859,16 @@ fn click(k: BHit) {
         BHit::Clock => keys(&[VK_LWIN, VK_N]),
         BHit::Desktop => keys(&[VK_LWIN, VK_D]),
         BHit::Peek => {
-            BAR.with(|b| b.borrow_mut().peek_until = Some(Instant::now() + Duration::from_secs(12)));
+            // show Windows' taskbar, then open its hidden icons (Win+B, Enter)
+            let h = BAR.with(|b| {
+                let mut b = b.borrow_mut();
+                b.peek_until = Some(Instant::now() + Duration::from_secs(60));
+                b.hwnd
+            });
             tick();
+            unsafe {
+                SetTimer(Some(h), T_PEEK_B, 250, None);
+            }
         }
         BHit::App(i) => {
             let (wins, launch_path, is_active) = BAR.with(|b| {
@@ -913,6 +961,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     let x = (lp.0 & 0xFFFF) as i16 as i32;
     let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
     match msg {
+        WM_TIMER if wp.0 == T_PEEK_B => {
+            let _ = KillTimer(Some(h), T_PEEK_B);
+            keys(&[VK_LWIN, VK_B]);
+            SetTimer(Some(h), T_PEEK_ENTER, 200, None);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == T_PEEK_ENTER => {
+            let _ = KillTimer(Some(h), T_PEEK_ENTER);
+            keys(&[VK_RETURN]);
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wp.0 == T_SOON {
                 let _ = KillTimer(Some(h), T_SOON);

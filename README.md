@@ -21,7 +21,7 @@ Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalış
 - **Futbol:** seçilen liglerin ve favori takımların canlı skorları; gol, başlama ve maç sonu bildirimleri (ESPN, anahtar gerekmez).
 - **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
 - **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri.
-- **Tepe görev çubuğu (isteğe bağlı):** Windows'unkinin yerine geçer. Solda müzik ve piller, ortada Başlat, arama, sabitlenmiş ve açık uygulamalar (etkin olan turuncu çerçeveli), sağda ağ, ses, pil ve saat. Windows'un çubuğu yalnızca gizlenir; ayar kapanınca, Tepe kapanınca ya da çökerse geri gelir. `^` düğmesi gizli simgeler için Windows çubuğunu 12 saniye gösterir.
+- **Tepe görev çubuğu (isteğe bağlı):** Windows'unkinin yerine geçer. Solda müzik ve piller, ortada Başlat, arama, sabitlenmiş ve açık uygulamalar (etkin olan turuncu çerçeveli), sağda ağ, ses, pil ve saat. Windows'un çubuğu yalnızca gizlenir; ayar kapanınca, Tepe kapanınca ya da çökerse geri gelir. `^` düğmesi Windows'un gizli simgeler panelini açar; panel kapanınca Tepe'nin çubuğu geri gelir.
 - **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
 - **Claude Code durumu:** hook'lar üzerinden.
 - **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
