@@ -204,6 +204,8 @@ pub struct Settings {
     pub monitor: u32,
     /// followed football leagues, one bit per football::LEAGUES entry
     pub leagues: u32,
+    /// Araçlar tiles taken off the island, one bit per tools::TOOL_NAMES entry
+    pub tools_hidden: u32,
     /// notify every goal in those leagues, not only the favourite teams'
     pub all_goals: bool,
     /// Tepe's own taskbar in place of Windows' one
@@ -262,6 +264,7 @@ pub fn settings() -> Settings {
         clip_mem: reg_dword(KEY, w!("ClipMem")).unwrap_or(0).min(3),
         monitor: reg_dword(KEY, w!("Monitor")).unwrap_or(0).min(8),
         leagues: reg_dword(KEY, w!("Leagues")).unwrap_or(0b11),
+        tools_hidden: reg_dword(KEY, w!("ToolsHidden")).unwrap_or(0),
         all_goals: g(w!("AllGoals"), false),
         // Tepe's own taskbar is shelved: Windows' bar stays
         custom_bar: false,
@@ -276,6 +279,7 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("ClipMem"), s.clip_mem);
     set_reg_dword(KEY, w!("Monitor"), s.monitor);
     set_reg_dword(KEY, w!("Leagues"), s.leagues);
+    set_reg_dword(KEY, w!("ToolsHidden"), s.tools_hidden);
     set_reg_dword(KEY, w!("AllGoals"), s.all_goals as u32);
     for (n, v) in [
         (w!("Position"), s.bottom_right),

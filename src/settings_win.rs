@@ -28,6 +28,7 @@ enum Act {
     Monitor(u32),
     League(u32),
     AllGoals,
+    Tool(u32),
     Teams,
     Lyrics,
     GeminiKey,
@@ -69,7 +70,7 @@ const HEIGHT: i32 = 560;
 const SIDE_W: i32 = 220;
 
 /// (icon, title, subtitle)
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 9] = [
     ("\u{E790}", "Görünüm", "Tepe nerede ve nasıl görünsün"),
     ("\u{E8D6}", "İçerik", "Kapak, sözler ve pil bilgileri"),
     ("\u{E99A}", "Asistan", "Nova: Gemini ile çalışan sesli asistan"),
@@ -77,6 +78,7 @@ const PAGES: [(&str, &str, &str); 8] = [
     ("\u{E943}", "Claude Code", "Claude'un ne yaptığını adada gör"),
     ("\u{E772}", "Cihazlar", "Bağlı kablosuz cihazların pilleri"),
     ("\u{E909}", "Futbol", "Takip ettiğin lig ve takımların canlı skorları"),
+    ("\u{E90F}", "Araçlar", "Kapattıkların adadan kalkar; kısayolları yine çalışır"),
     ("\u{E713}", "Genel", "Başlangıç ve oyun modu"),
 ];
 
@@ -562,6 +564,12 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 ],
             );
         }
+        7 => {
+            let chips = crate::tools::TOOL_NAMES.iter().enumerate().map(|(i, n)| (*n, set.tools_hidden & (1 << i) == 0, Act::Tool(i as u32))).collect();
+            let mut tools = row("Göster", None, Ctrl::Chips(chips));
+            tools.h = 150;
+            p.card(&mut y, vec![tools]);
+        }
         _ => {
             p.card(
                 &mut y,
@@ -614,6 +622,7 @@ fn apply(h: HWND, a: Act) {
         Act::Monitor(m) => s.monitor = m,
         Act::League(i) => s.leagues ^= 1 << i,
         Act::AllGoals => s.all_goals = !s.all_goals,
+        Act::Tool(i) => s.tools_hidden ^= 1 << i,
         Act::Teams => {
             let mut r = RECT::default();
             unsafe {

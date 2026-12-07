@@ -2,6 +2,12 @@
 //! color under the cursor, calculator, stopwatch, voice memos, screen
 //! recording and a ping monitor.
 
+/// The Araçlar tiles in their order on the island; settings can hide each one.
+pub const TOOL_NAMES: [&str; 16] = [
+    "Uyanık tut", "Ekran al", "Renk seç", "Hesapla", "Kronometre", "Ses kaydı", "Adayı sabitle", "Panoyu sil",
+    "Ekran kaydı", "Ping", "Çevir", "AI işlemleri", "Ses karıştırıcı", "Oyunlar", "AI kullanımı", "AI sohbet",
+];
+
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 

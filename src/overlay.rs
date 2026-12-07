@@ -1147,15 +1147,19 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let c2 = lerp_color(BLACK, 0x0C0B0D, t);
     let alpha = lerp(1.0, 0.97, t);
     c.shadow(px + pr, ph * 0.4, pw - pr * 2.0, ph * 0.6, pr, sf(16.0), 0.5);
+    let k = 0.55 + 0.45 * (secs() * 3.0).sin();
     if let Some(rc) = rim {
-        let k = 0.55 + 0.45 * (secs() * 3.0).sin();
-        c.glow(px + pr, ph - sf(3.0), pw - pr * 2.0, sf(3.0), sf(1.5), sf(12.0), rc, 0.55 * k);
+        // a soft halo all the way round
+        c.glow(px, -pr, pw, ph + pr, pr, sf(10.0), rc, 0.45 * k);
     }
-    c.fill_rrect_grad(px, -pr, pw, ph + pr, pr, c1, c2, alpha);
-    c.ear(px, er, true, lerp_color(c1, c2, 0.08), alpha);
-    c.ear(px + pw, er, false, lerp_color(c1, c2, 0.45), alpha);
+    // top to bottom, so both sides match and the ears blend in
+    c.fill_rrect_vgrad(px, -pr, pw, ph + pr, pr, c1, c2, alpha);
+    let top = lerp_color(c1, c2, pr / (ph + pr));
+    c.ear(px, er, true, top, alpha);
+    c.ear(px + pw, er, false, top, alpha);
     if let Some(rc) = rim {
-        c.fill_rrect(px + pr, ph - sf(1.5), pw - pr * 2.0, sf(1.5), 0.0, rc, 0.8);
+        // and a colored edge on the sides and bottom
+        c.stroke_rrect(px, -pr, pw, ph + pr, pr, sf(1.6), rc, 0.6 + 0.35 * k);
     }
 
     let mut hits: Vec<(RECT, Hit)> = Vec::new();
@@ -1452,7 +1456,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 }
                 Some(s) => {
                     let title = if s.prompt.is_empty() { s.project.clone() } else { s.prompt.clone() };
-                    scroll_text(&mut c, ml, mt, mw, si(24), &title, &f.title_big, WHITE, ae, e.dpi);
+                    let lw = si(220);
+                    scroll_text(&mut c, ml, mt, mw - lw - si(12), si(24), &title, &f.title_big, WHITE, ae, e.dpi);
+                    draw_limits(&mut c, mr - lw, mt - si(3), lw, &f, ae, e.dpi);
                     // the latest actions, like a little log
                     let ly = mt + si(30);
                     let lh2 = si(64);
@@ -1461,10 +1467,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let others = sessions.len().saturating_sub(1);
                     let us = crate::usage::USAGE.lock().unwrap().clone();
                     let mut right = match us.window_start {
-                        Some(st) => {
-                            let left = (st + 5 * 3600 - crate::usage::now_unix()).max(0);
-                            format!("5 sa: {} token · {} sa {} dk kaldı", crate::usage::short(us.window_tokens), left / 3600, left % 3600 / 60)
-                        }
+                        Some(_) => format!("5 sa: {} token", crate::usage::short(us.window_tokens)),
                         None => String::new(),
                     };
                     if others > 0 {
@@ -1863,44 +1866,64 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
                     }
                     Some(ms) => {
+                        // SofaScore-like cards, two per row: status on the left,
+                        // the two sides stacked with their crests, scores on the right
                         let (today, _) = extras::today();
-                        let rh = si(30);
-                        let per = ((mh + si(4)) / rh).max(1) as usize;
-                        let start = UI.with(|u| u.borrow().list_scroll).min(ms.len().saturating_sub(per));
-                        UI.with(|u| u.borrow_mut().list_len = ms.len().saturating_sub(per));
-                        let mid = ml + mw / 2 + si(20);
-                        for (i, m) in ms.iter().skip(start).take(per).enumerate() {
-                            let y = mt + i as i32 * rh;
-                            let hgt = rh - si(4);
-                            card(&mut c, ml, y, mw, hgt, sf(8.0), ae);
+                        let gap = si(8);
+                        let cw2 = (mw - gap) / 2;
+                        let rh = si(44);
+                        let rows_vis = ((mh + gap) / (rh + gap)).max(1) as usize;
+                        let rows = ms.len().div_ceil(2);
+                        let start = UI.with(|u| u.borrow().list_scroll).min(rows.saturating_sub(rows_vis));
+                        UI.with(|u| u.borrow_mut().list_len = rows.saturating_sub(rows_vis));
+                        let red = 0xFF4D4D;
+                        for (k, m) in ms.iter().enumerate().skip(start * 2).take(rows_vis * 2) {
+                            let col = (k % 2) as i32;
+                            let x = ml + col * (cw2 + gap);
+                            let y = mt + (k / 2 - start) as i32 * (rh + gap);
+                            card(&mut c, x, y, cw2, rh, sf(9.0), ae);
                             if m.fav {
-                                c.fill_rrect((ml + si(4)) as f32, (y + si(6)) as f32, sf(3.0), (hgt - si(12)) as f32, sf(1.5), 0xF7B08C, ae);
+                                c.fill_rrect((x + si(3)) as f32, (y + si(8)) as f32, sf(2.5), (rh - si(16)) as f32, sf(1.25), 0xF7B08C, ae);
                             }
-                            c.text(ml + si(12), y, si(26), hgt, LEAGUES[m.league].2, &f.label, WHITE, ae * 0.4, Align::Left);
-                            // when: minute, kick-off time or MS
-                            let (when, col) = match m.phase {
-                                Phase::Live => (m.clock.clone(), 0xFF6B6B),
+                            // status column
+                            let sw = si(46);
+                            let (when, wc) = match m.phase {
+                                Phase::Live => (m.clock.clone(), red),
                                 Phase::Done => ("MS".to_string(), 0x9A9A9A),
                                 Phase::Pre if m.day == today => (format!("{:02}:{:02}", m.min / 60, m.min % 60), WHITE),
-                                Phase::Pre if m.day == today + 1 => (format!("Yarın {:02}:{:02}", m.min / 60, m.min % 60), WHITE),
+                                Phase::Pre if m.day == today + 1 => ("Yarın".to_string(), WHITE),
                                 Phase::Pre => {
                                     let (_, mo, d) = extras::civil_from_days(m.day);
                                     (format!("{d} {}", MONTHS[(mo as usize + 11) % 12]), WHITE)
                                 }
                             };
+                            c.text(x + si(8), y + si(5), sw - si(8), si(16), &when, &f.label, wc, ae, Align::Center);
+                            let sub = if m.phase == Phase::Pre && m.day == today + 1 { format!("{:02}:{:02}", m.min / 60, m.min % 60) } else { LEAGUES[m.league].2.to_string() };
+                            c.text(x + si(8), y + si(22), sw - si(8), si(16), &sub, &f.small, WHITE, ae * 0.4, Align::Center);
                             if m.phase == Phase::Live {
-                                c.fill_rrect((ml + si(40)) as f32, (y + hgt / 2 - si(3)) as f32, sf(6.0), sf(6.0), sf(3.0), 0xFF6B6B, ae);
+                                c.fill_rrect((x + si(8)) as f32, (y + si(10)) as f32, sf(5.0), sf(5.0), sf(2.5), red, ae);
                             }
-                            c.text(ml + si(50), y, si(70), hgt, &when, &f.label, col, ae * 0.9, Align::Left);
-                            let sw = si(54);
-                            let tw2 = (mr - si(10) - (ml + si(124)) - sw) / 2;
-                            let fw = if m.fav { &f.title } else { &f.body };
-                            c.text(mid - sw / 2 - tw2 - si(4), y, tw2, hgt, &m.home, fw, WHITE, ae, Align::Right);
-                            let score = if m.phase == Phase::Pre { "-".to_string() } else { format!("{}  {}", m.hs, m.aws) };
-                            c.fill_rrect((mid - sw / 2) as f32, (y + si(4)) as f32, sw as f32, (hgt - si(8)) as f32, sf(6.0), WHITE, 0.1 * ae);
-                            c.text(mid - sw / 2, y, sw, hgt, &score, &f.title, WHITE, ae, Align::Center);
-                            c.text(mid + sw / 2 + si(4), y, tw2, hgt, &m.away, fw, WHITE, ae, Align::Left);
-                            hits.push((RECT { left: ml, top: y, right: mr, bottom: y + hgt }, Hit::FbMatch(start + i)));
+                            c.fill_rrect((x + sw + si(4)) as f32, (y + si(8)) as f32, sf(1.0), (rh - si(16)) as f32, 0.0, WHITE, 0.1 * ae);
+                            // the two sides
+                            let tx = x + sw + si(12);
+                            let scw = si(26);
+                            let nw = x + cw2 - si(10) - scw - (tx + si(20));
+                            let lh = si(18);
+                            for (row, (name, id, goals, other)) in [(&m.home, &m.home_id, m.hs, m.aws), (&m.away, &m.away_id, m.aws, m.hs)].into_iter().enumerate() {
+                                let ry = y + si(4) + row as i32 * (lh + si(1));
+                                match crate::football::logo(id) {
+                                    Some(lg) => c.image(&lg, tx as f32, (ry + si(2)) as f32, sf(14.0), 0.0, ae),
+                                    None => c.fill_rrect(tx as f32 + sf(2.0), (ry + si(4)) as f32, sf(10.0), sf(10.0), sf(5.0), WHITE, 0.15 * ae),
+                                }
+                                let lost = m.phase == Phase::Done && goals < other;
+                                let fw = if m.phase != Phase::Pre && goals > other { &f.title } else { &f.body };
+                                c.text(tx + si(20), ry, nw, lh, name, fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
+                                if m.phase != Phase::Pre {
+                                    let sc = if m.phase == Phase::Live { red } else { WHITE };
+                                    c.text(x + cw2 - si(10) - scw, ry, scw, lh, &goals.to_string(), &f.title, sc, ae * if lost { 0.55 } else { 1.0 }, Align::Right);
+                                }
+                            }
+                            hits.push((RECT { left: x, top: y, right: x + cw2, bottom: y + rh }, Hit::FbMatch(k)));
                         }
                     }
                 }
@@ -2052,8 +2075,14 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             ("\u{E9D2}", "AI kullanımı", format!("Bugün {ai_req} istek · {tok}"), false, ToolAct::AiUsage),
                             ("\u{E8BD}", "AI sohbet", "Nova".into(), false, ToolAct::AiChat),
                         ];
-                        let page = UI.with(|u| u.borrow().list_scroll).min(1);
-                        UI.with(|u| u.borrow_mut().list_len = 1);
+                        let hidden = e.set.tools_hidden;
+                        let tiles: Vec<_> = tiles.into_iter().enumerate().filter(|(i, _)| hidden & (1 << i) == 0).map(|(_, t)| t).collect();
+                        let pages = tiles.len().div_ceil(8).max(1);
+                        let page = UI.with(|u| u.borrow().list_scroll).min(pages - 1);
+                        UI.with(|u| u.borrow_mut().list_len = pages - 1);
+                        if tiles.is_empty() {
+                            c.text(ml, mt, mw, mh, "Tüm araçlar gizli · Ayarlar › Araçlar", &f.sub, WHITE, ae * 0.5, Align::Center);
+                        }
                         let gap = si(8);
                         let dots_w = si(14);
                         let tw = (mw - dots_w - gap * 3) / 4;
@@ -2097,8 +2126,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         }
                         // page dots on the right; click or scroll to flip
                         let dx = mr - si(8);
-                        for p in 0..2 {
-                            let dy = mt + mh / 2 - si(10) + p * si(14);
+                        for p in 0..if pages > 1 { pages as i32 } else { 0 } {
+                            let dy = mt + mh / 2 - si(7) * pages as i32 + p * si(14);
                             let on = p as usize == page;
                             c.fill_rrect(dx as f32 - sf(3.0), dy as f32, sf(6.0), if on { sf(10.0) } else { sf(6.0) }, sf(3.0), WHITE, if on { 0.8 } else { 0.25 } * ae);
                         }
@@ -2741,7 +2770,7 @@ fn tool(a: ToolAct, hotkey: bool) {
         ToolAct::Back => tool_view(0),
         ToolAct::NextPage => UI.with(|u| {
             let mut u = u.borrow_mut();
-            u.list_scroll = if u.list_scroll == 0 { 1 } else { 0 };
+            u.list_scroll = if u.list_scroll < u.list_len { u.list_scroll + 1 } else { 0 };
         }),
     }
     if tools::ticking() {
@@ -2829,6 +2858,13 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     hits.push((RECT { left: mid - sw / 2 - nw - si(6), top: hy, right: mid - sw / 2, bottom: hy + hl }, Hit::FbTeam(true)));
     c.text(mid + sw / 2 + si(6), hy, nw, hl, &d.away.1, &f.title_big, WHITE, ae, Align::Left);
     hits.push((RECT { left: mid + sw / 2, top: hy, right: mid + sw / 2 + si(6) + nw, bottom: hy + hl }, Hit::FbTeam(false)));
+    for (id, name, home) in [(&d.home.0, &d.home.1, true), (&d.away.0, &d.away.1, false)] {
+        if let Some(lg) = crate::football::logo(id) {
+            let tw = c.measure(name, &f.title_big);
+            let lx = if home { mid - sw / 2 - si(6) - tw - si(26) } else { mid + sw / 2 + si(6) + tw + si(6) };
+            c.image(&lg, lx as f32, (hy + hl / 2 - si(10)) as f32, sf(20.0), 0.0, ae);
+        }
+    }
     let score = if d.phase == Phase::Pre { "–".to_string() } else { format!("{} - {}", d.hs, d.aws) };
     c.text(mid - sw / 2, hy - si(2), sw, hl, &score, &f.big_num, WHITE, ae, Align::Center);
     let ccol = if d.phase == Phase::Live { red } else { WHITE };
@@ -3107,18 +3143,18 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
     card(c, x, y, half, h, sf(10.0), ae);
     let ix = x + si(12);
     let iw = half - si(24);
-    c.text(ix, y + si(8), iw, si(16), "5 SAATLİK PENCERE", &f.label, WHITE, ae * 0.45, Align::Left);
+    c.text(ix, y + si(8), iw, si(16), "5 SAATLİK SINIR", &f.label, WHITE, ae * 0.45, Align::Left);
     match u.window_start {
         Some(st) => {
             let now = crate::usage::now_unix();
             let left = (st + 5 * 3600 - now).max(0);
-            c.text(ix, y + si(26), iw, si(26), &format!("{} token", crate::usage::short(u.window_tokens)), &f.big_num, WHITE, ae, Align::Left);
-            c.text(ix, y + si(54), iw, si(16), &format!("{} mesaj", u.window_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
-            let k = ((now - st) as f32 / (5.0 * 3600.0)).clamp(0.0, 1.0);
+            c.text(ix, y + si(26), iw, si(26), &format!("%{:.0}", u.window_pct * 100.0), &f.big_num, limit_color(u.window_pct), ae, Align::Left);
+            c.text(ix, y + si(54), iw, si(16), &format!("{} token · {} mesaj", crate::usage::short(u.window_tokens), u.window_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
             let by = y + h - si(30);
             c.fill_rrect(ix as f32, by as f32, iw as f32, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
-            c.fill_rrect(ix as f32, by as f32, iw as f32 * k, sf(5.0), sf(2.5), orange, ae);
-            c.text(ix, by + si(8), iw, si(16), &format!("{} sa {} dk sonra yenilenir", left / 3600, left % 3600 / 60), &f.small, WHITE, ae * 0.6, Align::Left);
+            c.fill_rrect(ix as f32, by as f32, iw as f32 * u.window_pct, sf(5.0), sf(2.5), limit_color(u.window_pct), ae);
+            let at = clock_at(st + 5 * 3600);
+            c.text(ix, by + si(8), iw, si(16), &format!("{at}'de yenilenir · {} sa {} dk", left / 3600, left % 3600 / 60), &f.small, WHITE, ae * 0.6, Align::Left);
         }
         None => {
             c.text(ix, y + si(28), iw, si(22), "Açık pencere yok", &f.title, WHITE, ae * 0.85, Align::Left);
@@ -3130,9 +3166,10 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
     card(c, rx, y, half, h, sf(10.0), ae);
     let jx = rx + si(12);
     let jw = half - si(24);
-    c.text(jx, y + si(8), jw, si(16), "SON 7 GÜN", &f.label, WHITE, ae * 0.45, Align::Left);
-    c.text(jx, y + si(26), jw, si(26), &format!("{} token", crate::usage::short(u.week_tokens)), &f.big_num, WHITE, ae, Align::Left);
-    c.text(jx, y + si(54), jw, si(16), &format!("{} mesaj", u.week_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
+    c.text(jx, y + si(8), jw, si(16), "HAFTALIK SINIR", &f.label, WHITE, ae * 0.45, Align::Left);
+    c.text(jx, y + si(26), jw, si(26), &format!("%{:.0}", u.week_pct * 100.0), &f.big_num, limit_color(u.week_pct), ae, Align::Left);
+    c.text(jx + si(64), y + si(26), jw - si(64), si(26), &format!("{} yenilenir", week_at(u.week_reset)), &f.small, WHITE, ae * 0.55, Align::Right);
+    c.text(jx, y + si(54), jw, si(16), &format!("7 günde {} token · {} mesaj", crate::usage::short(u.week_tokens), u.week_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
     let max = u.days.iter().copied().max().unwrap_or(0).max(1);
     let (bt, bb) = (y + si(74), y + h - si(22));
     let bw = jw / 7;
@@ -3144,6 +3181,59 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
         c.fill_rrect(bx as f32, bb as f32 - bh, (bw - si(6)) as f32, bh, sf(2.0), col, if i == 6 { ae } else { 0.35 * ae });
         let wd = extras::weekday(today - (6 - i as i64));
         c.text(bx, bb + si(3), bw - si(6), si(14), ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pa"][wd as usize], &f.small, WHITE, ae * 0.45, Align::Center);
+    }
+}
+
+/// orange while there is room, red near the limit
+fn limit_color(p: f32) -> u32 {
+    if p >= 0.9 {
+        0xFF6B6B
+    } else if p >= 0.7 {
+        0xF5B83B
+    } else {
+        0x5AA9F0
+    }
+}
+
+/// unix seconds → "07:40" local
+fn clock_at(t: i64) -> String {
+    let m = (t + extras::utc_offset() as i64 * 60).rem_euclid(86400) / 60;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// unix seconds → "Çar 18:00" local
+fn week_at(t: i64) -> String {
+    let day = (t + extras::utc_offset() as i64 * 60).div_euclid(86400);
+    let wd = extras::weekday(day) as usize;
+    format!("{} {}", ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"][wd % 7], clock_at(t))
+}
+
+/// Two small meters like Claude's own: the 5-hour window and the week.
+fn draw_limits(c: &mut Canvas, x: i32, y: i32, w: i32, f: &Fonts, ae: f32, dpi: u32) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let u = crate::usage::USAGE.lock().unwrap().clone();
+    if !u.ready {
+        return;
+    }
+    let rows = [
+        ("5 saat", u.window_start.map_or(0.0, |_| u.window_pct), u.window_start.map_or("—".to_string(), |s| clock_at(s + 5 * 3600))),
+        ("Hafta", u.week_pct, week_at(u.week_reset)),
+    ];
+    let rh = si(15);
+    for (i, (name, p, at)) in rows.iter().enumerate() {
+        let ry = y + i as i32 * rh;
+        let lw = si(40);
+        c.text(x, ry, lw, rh, name, &f.small, WHITE, ae * 0.55, Align::Left);
+        let pw = si(32);
+        let tw = si(58);
+        let bx = x + lw;
+        let bw = w - lw - pw - tw - si(8);
+        let by = ry + rh / 2 - si(2);
+        c.fill_rrect(bx as f32, by as f32, bw as f32, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
+        c.fill_rrect(bx as f32, by as f32, (bw as f32 * p).max(sf(4.0)), sf(4.0), sf(2.0), limit_color(*p), ae);
+        c.text(bx + bw + si(4), ry, pw, rh, &format!("%{:.0}", p * 100.0), &f.label, WHITE, ae * 0.9, Align::Right);
+        c.text(x + w - tw, ry, tw, rh, at, &f.small, WHITE, ae * 0.45, Align::Right);
     }
 }
 

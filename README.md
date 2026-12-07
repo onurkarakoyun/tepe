@@ -18,12 +18,13 @@ Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalış
   - Başlıkta tarih, hava durumu, **bilgisayarın sesi** (sürüklenebilir) ve saat.
   - **Genel**, **Müzik** (kapak, kontroller, şarkının kendi sesi, sürüklenebilir zaman çizelgesi, zamanlı sözler), **Claude**, **Nova** (Gemini sohbeti), **Sayaç**, **Takvim** (aylık görünüm, birden çok Google/iCloud takvimi, Türkiye tatilleri), **Pano** (yazı ve resim geçmişi, tek tek silme), **Notlar**, **Araçlar**, **Sistem**, **Cihazlar**.
 - **Araçlar:** uyanık tut `Ctrl+Alt+C`, ekran görüntüsü `Ctrl+Alt+S`, renk seçici `Ctrl+Alt+P`, hesap makinesi `Ctrl+Alt+K`, kronometre, ses kaydı `Ctrl+Alt+R` (Belgeler › Tepe Ses Kayıtları), adayı sabitle `Ctrl+Alt+N`. İkinci sayfada: ekran kaydı (Game Bar), ping, çeviri ve AI işlemleri (özetle, düzelt, resmîleştir, kısalt, açıkla; sonuç panoya), uygulama bazlı ses karıştırıcı, Steam ve Epic oyun kütüphanesi, günlük AI kullanımı, AI sohbet.
-- **Futbol:** seçilen liglerin ve favori takımların canlı skorları (ESPN, anahtar gerekmez). Maça tıklayınca goller, kartlar ve istatistikler (30 sn'de bir yenilenir); takım adına tıklayınca son maçlar ve fikstür. Gol olunca ada küçükken bile açılır: zıplayan top, sonra AEK 0-1 GS (atan taraf kalın). Kırmızı kart ve kaçan penaltı da bildirilir.
+- **Futbol:** seçilen liglerin ve favori takımların canlı skorları, armalarıyla SofaScore tarzı kartlarda (ESPN, anahtar gerekmez; canlı maç varken 20 sn'de bir yenilenir). Maça tıklayınca goller, kartlar ve istatistikler (30 sn'de bir yenilenir); takım adına tıklayınca son maçlar ve fikstür. Gol olunca ada küçükken bile açılır: zıplayan top, sonra AEK 0-1 GS (atan taraf kalın). Kırmızı kart ve kaçan penaltı da bildirilir.
 - **Nova (Gemini):** kendi ücretsiz API anahtarınla. `Ctrl+Alt+G` yazarak, `Ctrl+Alt+Space` sesle sorar; istenirse "Nova" diye seslenince dinler.
 - **Görev çubuğu şeridi:** çalan şarkı ve pil seviyeleri, yuvarlak bir çerçeve içinde.
 - **Kablosuz cihaz pilleri:** Razer, SteelSeries, HyperX alıcıları ve bağlı tüm Bluetooth cihazları.
 - **Claude Code durumu:** hook'lar üzerinden. Oturum yokken Claude sekmesi kullanımı gösterir: 5 saatlik pencerede harcanan token ve sıfırlanmaya kalan süre, son 7 günün günlük dağılımı (~/.claude/projects kayıtlarından hesaplanır; planın kesin limiti bilinmez).
 - **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
+- **Araçları düzenleme:** Ayarlar › Araçlar'dan istenmeyen araçlar adadan kaldırılır.
 - **Özelleştirme:** hangi ekranda, vurgu rengi, ada boyutu, göz animasyonları, pano resim belleği.
 
 ## Geliştirme

@@ -198,6 +198,14 @@ impl Canvas {
         });
     }
 
+    /// Top-to-bottom gradient, the same color across each row.
+    pub fn fill_rrect_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
+        self.each(x, y, w, h, r, 1.0, |p, d, _, qy| {
+            let t = ((qy as f32 - y) / h).clamp(0.0, 1.0);
+            over(p, lerp_color(c1, c2, t), a * (0.5 - d).clamp(0.0, 1.0));
+        });
+    }
+
     pub fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: u32, a: f32) {
         self.each(x, y, w, h, r, 1.0, |p, d, _, _| {
             let cov = (0.5 - d).clamp(0.0, 1.0) - (0.5 - (d + t)).clamp(0.0, 1.0);

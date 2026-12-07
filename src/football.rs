@@ -112,6 +112,7 @@ pub struct Match {
     pub home_abbr: String,
     pub away_abbr: String,
     pub home_id: String,
+    pub away_id: String,
     pub events: Vec<Ev>,
     pub hs: i32,
     pub aws: i32,
@@ -247,6 +248,7 @@ fn fetch(league: usize, favs: &[String]) -> Option<Vec<Match>> {
             home_abbr: abbr(h),
             away_abbr: abbr(a),
             home_id: hid,
+            away_id: a["team"]["id"].as_str().unwrap_or("").to_string(),
             events,
             hs: score(h),
             aws: score(a),
@@ -344,12 +346,77 @@ pub fn spawn() {
             } else {
                 *MATCHES.lock().unwrap() = Some(Vec::new());
             }
-            let wait = if live { 60 } else { 600 };
+            // ESPN updates within seconds; look often while a match is on
+            let wait = if live { 20 } else { 300 };
             if rx.recv_timeout(Duration::from_secs(wait)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) {
                 return;
             }
         }
     });
+}
+
+// ---- crests ------------------------------------------------------------------------
+
+type Logos = std::collections::HashMap<String, Option<std::sync::Arc<state::Cover>>>;
+static LOGOS: Mutex<Option<Logos>> = Mutex::new(None);
+
+/// A team's crest, once loaded; the first ask starts the download.
+pub fn logo(id: &str) -> Option<std::sync::Arc<state::Cover>> {
+    if id.is_empty() {
+        return None;
+    }
+    let mut g = LOGOS.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    if let Some(v) = m.get(id) {
+        return v.clone();
+    }
+    m.insert(id.to_string(), None);
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
+        }
+        if let Some(c) = fetch_logo(&id) {
+            LOGOS.lock().unwrap().get_or_insert_with(Default::default).insert(id, Some(std::sync::Arc::new(c)));
+            state::post(state::WM_APP_UPDATE);
+        }
+    });
+    None
+}
+
+fn fetch_logo(id: &str) -> Option<state::Cover> {
+    use windows::Graphics::Imaging::*;
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+    const N: u32 = 48;
+    let path = format!("/combiner/i?img=/i/teamlogos/soccer/500/{id}.png&w={N}&h={N}");
+    let (status, bytes) = crate::http::request_bytes("GET", "a.espncdn.com", &path, "", &[]).ok()?;
+    if status != 200 || bytes.is_empty() {
+        return None;
+    }
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    let w = DataWriter::CreateDataWriter(&stream).ok()?;
+    w.WriteBytes(&bytes).ok()?;
+    w.StoreAsync().ok()?.join().ok()?;
+    let _ = w.DetachStream();
+    stream.Seek(0).ok()?;
+    let dec = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
+    let t = BitmapTransform::new().ok()?;
+    t.SetScaledWidth(N).ok()?;
+    t.SetScaledHeight(N).ok()?;
+    t.SetInterpolationMode(BitmapInterpolationMode::Fant).ok()?;
+    let data = dec
+        .GetPixelDataTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied, &t, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)
+        .ok()?
+        .join()
+        .ok()?
+        .DetachPixelData()
+        .ok()?;
+    let n = N as usize;
+    if data.len() < n * n * 4 {
+        return None;
+    }
+    let px = data.chunks_exact(4).take(n * n).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    Some(state::Cover { n, px, accent: 0 })
 }
 
 // ---- one match, one team ------------------------------------------------------------
@@ -506,7 +573,7 @@ pub fn open_match(league: usize, id: &str) {
         if !live {
             return;
         }
-        std::thread::sleep(Duration::from_secs(30));
+        std::thread::sleep(Duration::from_secs(15));
         if WATCH.lock().unwrap().as_ref() != Some(&(league, id.clone())) {
             return;
         }

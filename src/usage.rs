@@ -18,6 +18,14 @@ use crate::{extras, state};
 
 const WINDOW: i64 = 5 * 3600;
 const KEEP: i64 = 8 * 86400;
+/// Plan limits in cost units, measured against Claude's own percentages on a
+/// Pro plan (65 % of the window, 47 % of the week). Chats on claude.ai count
+/// too but are not in these logs, so the percentages are estimates.
+const LIMIT_5H: f64 = 66.0;
+const LIMIT_WEEK: f64 = 490.0;
+/// the weekly limit renews Wednesdays at 18:00 local time
+const WEEK_DAY: i64 = 3;
+const WEEK_MIN: i64 = 18 * 60;
 
 #[derive(Clone, Default)]
 pub struct Usage {
@@ -30,6 +38,11 @@ pub struct Usage {
     pub week_msgs: u32,
     /// tokens per local day, oldest first, today last
     pub days: [u64; 7],
+    /// estimated share of the plan's limits used, 0..1
+    pub window_pct: f32,
+    pub week_pct: f32,
+    /// when the weekly limit renews (unix seconds)
+    pub week_reset: i64,
 }
 
 pub static USAGE: Mutex<Usage> = Mutex::new(Usage {
@@ -40,6 +53,9 @@ pub static USAGE: Mutex<Usage> = Mutex::new(Usage {
     week_tokens: 0,
     week_msgs: 0,
     days: [0; 7],
+    window_pct: 0.0,
+    week_pct: 0.0,
+    week_reset: 0,
 });
 
 pub fn now_unix() -> i64 {
@@ -56,8 +72,8 @@ fn parse_ts(s: &str) -> Option<i64> {
 struct Scanner {
     offsets: HashMap<PathBuf, u64>,
     seen: HashSet<u64>,
-    /// (time, tokens)
-    entries: Vec<(i64, u64)>,
+    /// (time, tokens, cost units)
+    entries: Vec<(i64, u64, f64)>,
 }
 
 impl Scanner {
@@ -126,30 +142,48 @@ impl Scanner {
         }
         let g = |k: &str| u[k].as_u64().unwrap_or(0);
         let tokens = g("input_tokens") + g("cache_creation_input_tokens") + g("output_tokens");
-        self.entries.push((ts, tokens));
+        // limits follow cost more than raw tokens: weigh by list price
+        let model = v["message"]["model"].as_str().unwrap_or("");
+        let price = if model.contains("opus") { 5.0 } else if model.contains("haiku") { 1.0 } else { 3.0 };
+        let units = price
+            * (g("input_tokens") as f64 + 1.25 * g("cache_creation_input_tokens") as f64 + 0.1 * g("cache_read_input_tokens") as f64 + 5.0 * g("output_tokens") as f64)
+            / 1e6;
+        self.entries.push((ts, tokens, units));
     }
 
     fn summary(&mut self) -> Usage {
         let now = now_unix();
         self.entries.retain(|e| e.0 >= now - KEEP);
         self.entries.sort_by_key(|e| e.0);
-        // windows: from the hour of the first message, five hours long
+        // windows: five hours from the first message after the last one ended
         let mut start: Option<i64> = None;
-        for &(ts, _) in &self.entries {
+        for &(ts, _, _) in &self.entries {
             if start.is_none_or(|s| ts >= s + WINDOW) {
-                start = Some(ts - ts.rem_euclid(3600));
+                start = Some(ts - ts.rem_euclid(60));
             }
         }
         let window_start = start.filter(|s| now < s + WINDOW);
         let mut u = Usage { ready: true, window_start, ..Default::default() };
         let off = extras::utc_offset() as i64 * 60;
         let today = (now + off).div_euclid(86400);
-        for &(ts, t) in &self.entries {
+        // the last weekly renewal: day 0 (1970-01-01) was a Thursday
+        let dow = (today + 4).rem_euclid(7);
+        let mut renew = (today - (dow - WEEK_DAY).rem_euclid(7)) * 86400 + WEEK_MIN * 60 - off;
+        if renew > now {
+            renew -= 7 * 86400;
+        }
+        u.week_reset = renew + 7 * 86400;
+        let (mut wu, mut ku) = (0.0, 0.0);
+        for &(ts, t, un) in &self.entries {
             if let Some(s) = window_start {
                 if ts >= s {
                     u.window_tokens += t;
                     u.window_msgs += 1;
+                    wu += un;
                 }
+            }
+            if ts >= renew {
+                ku += un;
             }
             let ago = today - (ts + off).div_euclid(86400);
             if (0..7).contains(&ago) {
@@ -158,6 +192,8 @@ impl Scanner {
                 u.days[6 - ago as usize] += t;
             }
         }
+        u.window_pct = (wu / LIMIT_5H).min(1.0) as f32;
+        u.week_pct = (ku / LIMIT_WEEK).min(1.0) as f32;
         // the seen-set only needs recent replies
         if self.seen.len() > 200_000 {
             self.seen.clear();
@@ -197,6 +233,23 @@ pub fn short(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// cost units between two UTC times, for calibrating the plan limits
+    #[test]
+    #[ignore]
+    fn dump() {
+        let home = std::env::var_os("USERPROFILE").unwrap();
+        let dir = std::path::PathBuf::from(home).join(".claude").join("projects");
+        let mut s = super::Scanner { offsets: Default::default(), seen: Default::default(), entries: Vec::new() };
+        s.walk(&dir, std::time::SystemTime::now() - std::time::Duration::from_secs(super::KEEP as u64));
+        let p = |x: &str| super::parse_ts(x).unwrap();
+        for (a, b) in [("2026-12-06T23:40:00Z", "2026-12-07T01:34:00Z"), ("2026-12-02T15:00:00Z", "2026-12-07T01:34:00Z")] {
+            let (a, b) = (p(a), p(b));
+            let (n, t, u) = s.entries.iter().filter(|e| e.0 >= a && e.0 < b).fold((0, 0u64, 0f64), |acc, e| (acc.0 + 1, acc.1 + e.1, acc.2 + e.2));
+            println!("msgs {n} tokens {t} units {u:.2}");
+        }
+        let first = s.entries.iter().filter(|e| e.0 >= p("2026-12-06T21:00:00Z")).map(|e| e.0).min();
+        println!("first after 00:00 local: {:?}", first.map(|f| (f - p("2026-12-06T21:00:00Z")) / 60));
+    }
     #[test]
     fn ts() {
         assert_eq!(super::parse_ts("1970-01-02T00:00:01.000Z"), Some(86401));

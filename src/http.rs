@@ -35,6 +35,11 @@ pub fn enc(s: &str) -> String {
 
 /// One HTTPS request. Returns the status code and body.
 pub fn request(method: &str, host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, String), String> {
+    request_bytes(method, host, path, headers, body).map(|(s, b)| (s, String::from_utf8_lossy(&b).into_owned()))
+}
+
+/// The same, with the body as raw bytes (images).
+pub fn request_bytes(method: &str, host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
     unsafe {
         let ses = H(WinHttpOpen(
             w!("Tepe/0.2"),
@@ -103,6 +108,6 @@ pub fn request(method: &str, host: &str, path: &str, headers: &str, body: &[u8])
                 break;
             }
         }
-        Ok((status, String::from_utf8_lossy(&out).into_owned()))
+        Ok((status, out))
     }
 }
