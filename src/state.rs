@@ -376,18 +376,72 @@ pub fn accent() -> u32 {
     crate::canvas::lerp_color(rgb, 0xFFFFFF, 0.35)
 }
 
+/// Start with Windows: a Task Scheduler logon task when it can be made (it
+/// runs as soon as the user signs in), else the Run key, which Windows works
+/// through one app at a time and can reach minutes later.
 pub fn autostart_enabled() -> bool {
     let mut size = 0u32;
-    unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Tepe"), RRF_RT_REG_SZ, None, None, Some(&mut size))
-            == ERROR_SUCCESS
+    let run = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Tepe"), RRF_RT_REG_SZ, None, None, Some(&mut size)) == ERROR_SUCCESS };
+    run || reg_dword(KEY, w!("AutostartTask")) == Some(1)
+}
+
+fn schtasks(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("schtasks.exe")
+        .args(args)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn make_task(exe: &std::path::Path) -> bool {
+    let (Some(dom), Some(name)) = (std::env::var_os("USERDOMAIN"), std::env::var_os("USERNAME")) else { return false };
+    let user = xml_escape(&format!("{}\\{}", dom.to_string_lossy(), name.to_string_lossy()));
+    let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Tepe: oturum açılınca başlar</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command><WorkingDirectory>{}</WorkingDirectory></Exec></Actions>
+</Task>
+"#,
+        xml_escape(&exe.display().to_string()),
+        xml_escape(&dir)
+    );
+    let path = std::env::temp_dir().join("tepe-task.xml");
+    // UTF-16 with a byte order mark, as schtasks expects
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
     }
+    if std::fs::write(&path, bytes).is_err() {
+        return false;
+    }
+    let ok = schtasks(&["/Create", "/TN", "Tepe", "/XML", &path.to_string_lossy(), "/F"]);
+    let _ = std::fs::remove_file(&path);
+    ok
 }
 
 pub fn set_autostart(on: bool) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let task = on && make_task(&exe);
     unsafe {
-        if on {
-            let exe = std::env::current_exe().unwrap_or_default();
+        if on && !task {
             let v: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(Some(0)).collect();
             let _ = RegSetKeyValueW(
                 HKEY_CURRENT_USER,
@@ -398,7 +452,12 @@ pub fn set_autostart(on: bool) {
                 (v.len() * 2) as u32,
             );
         } else {
+            // the task starts it now; a Run entry too would start it twice
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Tepe"));
         }
     }
+    if !on && reg_dword(KEY, w!("AutostartTask")) == Some(1) {
+        schtasks(&["/Delete", "/TN", "Tepe", "/F"]);
+    }
+    set_reg_dword(KEY, w!("AutostartTask"), task as u32);
 }

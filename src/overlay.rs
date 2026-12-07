@@ -4559,8 +4559,9 @@ pub fn run() {
         state::migrate();
         claude::refresh_hook_path();
         // the exe may have moved: keep the start-with-Windows entry pointing at it
+        // (on a thread: schtasks takes a moment)
         if state::autostart_enabled() {
-            state::set_autostart(true);
+            std::thread::spawn(|| state::set_autostart(true));
         }
 
         let inst = GetModuleHandleW(None).unwrap_or_default();

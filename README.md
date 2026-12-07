@@ -25,6 +25,7 @@ Windows SmartScreen "tanınmayan uygulama" derse **Ek bilgi › Yine de çalış
 - **Claude Code durumu:** hook'lar üzerinden. Oturum yokken Claude sekmesi kullanımı gösterir: 5 saatlik pencerede harcanan token ve sıfırlanmaya kalan süre, son 7 günün günlük dağılımı (~/.claude/projects kayıtlarından hesaplanır; planın kesin limiti bilinmez).
 - **Oyun modu:** tam ekran oyun ya da video açıkken gizlenir ve durur.
 - **Düzen:** Ayarlar › Düzen'de sekmeler tek tek gizlenir, Genel'deki kartlar (müzik, Claude, Nova, takvim, hava, futbol, sistem, piller, sayaç, bildirimler, yapılacaklar) ▲/▼ ile sıralanır ve kapalı/yarım/tam seçilir; Ayarlar › Araçlar'da araçlar sıralanır, açılıp kapanır ve döşeme boyutu seçilir. Genel sekmesi üstte büyük saati gösterir. Ayarlar açıkken ada ilgili sekmede açık durur, değişiklik anında görünür.
+- **Windows ile başlat:** Görev Zamanlayıcı'da oturum açılınca hemen çalışan bir görev (\Tepe) olarak kurulur; diğer başlangıç programlarını beklemez. Görev kurulamazsa eski Run kaydına döner.
 - **Özelleştirme:** hangi ekranda, vurgu rengi, ada boyutu, göz animasyonları, pano resim belleği.
 
 ## Geliştirme
