@@ -63,6 +63,8 @@ pub struct Canvas {
     mbits: *mut u32,
     /// Cam: while set, `surface` draws cards and buttons as glass over it
     pub glass: Option<Glass>,
+    /// how see-through the whole window is when shown, 0..1
+    pub opacity: f32,
 }
 
 /// What glass surfaces show through: the blurred screen under the island
@@ -185,7 +187,7 @@ impl Canvas {
             let mold = SelectObject(mdc, mbmp.into());
             SetBkMode(mdc, TRANSPARENT);
             SetTextColor(mdc, COLORREF(0xFFFFFF));
-            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _, glass: None })
+            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _, glass: None, opacity: 1.0 })
         }
     }
 
@@ -741,7 +743,7 @@ impl Canvas {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         unsafe {

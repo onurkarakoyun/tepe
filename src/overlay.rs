@@ -70,6 +70,11 @@ const T_TIMER: usize = 8;
 const T_FLASH: usize = 9;
 const T_GOAL: usize = 10;
 const T_TABS: usize = 11;
+/// frames while the island fades away (or back) for a mouse passing by
+const T_GHOST: usize = 12;
+/// how much of the island stays when it fades away
+const GHOST_LEFT: f32 = 0.15;
+const GHOST_SECS: f32 = 0.16;
 
 /// how long switching tabs animates
 const TAB_ANIM_SECS: f32 = 0.28;
@@ -305,6 +310,13 @@ struct Ui {
     notch: RECT,
     clickthru: bool,
     dwell: Option<Instant>,
+    /// where the mouse was on the last poll while it was outside the island
+    last_out: Option<POINT>,
+    /// the mouse slid in from the side (along a browser's tab strip): the
+    /// island fades away and lets clicks through instead of opening; since when
+    ghost: Option<Instant>,
+    /// when the last fade-away ended, for fading back in
+    ghost_end: Option<Instant>,
     leave_at: Option<Instant>,
     /// first item shown in the list tabs (calendar, clipboard, notes)
     list_scroll: usize,
@@ -372,6 +384,9 @@ impl Default for Ui {
             notch: RECT::default(),
             clickthru: false,
             dwell: None,
+            last_out: None,
+            ghost: None,
+            ghost_end: None,
             leave_at: None,
             list_scroll: 0,
             list_len: 0,
@@ -2729,6 +2744,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
     }
     let x0 = (e.mon.left + e.mon.right) / 2 - ww / 2;
     let y0 = e.mon.top;
+    c.opacity = ghost_opacity().0;
     c.present(h, x0, y0);
     UI.with(|u| {
         let mut u = u.borrow_mut();
@@ -2894,6 +2910,23 @@ fn set_clickthru(on: bool) {
     }
 }
 
+/// How much of the island shows (it fades for a mouse passing by from the
+/// side), and whether that is still changing.
+fn ghost_opacity() -> (f32, bool) {
+    UI.with(|u| {
+        let u = u.borrow();
+        if let Some(t) = u.ghost {
+            let k = (t.elapsed().as_secs_f32() / GHOST_SECS).min(1.0);
+            return (lerp(1.0, GHOST_LEFT, ease(k)), k < 1.0);
+        }
+        if let Some(t) = u.ghost_end {
+            let k = (t.elapsed().as_secs_f32() / GHOST_SECS).min(1.0);
+            return (lerp(GHOST_LEFT, 1.0, ease(k)), k < 1.0);
+        }
+        (1.0, false)
+    })
+}
+
 /// The island tracks the mouse itself, by position, every 100 ms. Window
 /// messages are unreliable here: while it lets clicks through it gets none,
 /// and right after that changes Windows can report a leave that never was.
@@ -2945,10 +2978,48 @@ fn poll_cursor() {
         }
         return;
     }
+    // came in from the left or right, at the island's height: the mouse is
+    // passing by (a browser's tabs are under it), not reaching for it. Fade
+    // away and let the clicks through until it leaves; coming up from below
+    // still opens it.
+    let ghost = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        // a few px of slack so it does not flicker on the edge
+        let near = pt.x >= r.left - 6 && pt.x < r.right + 6 && pt.y < r.bottom + 6;
+        if u.ghost.is_some() {
+            if near {
+                return true;
+            }
+            u.ghost = None;
+            u.ghost_end = Some(Instant::now());
+            u.last_out = Some(pt);
+            return false;
+        }
+        if inside && u.dwell.is_none() && u.last_out.is_some_and(|p| p.y < r.bottom) {
+            u.ghost = Some(Instant::now());
+            u.ghost_end = None;
+            return true;
+        }
+        false
+    });
+    let fading = UI.with(|u| {
+        let u = u.borrow();
+        u.ghost.is_some_and(|t| t.elapsed().as_secs_f32() < GHOST_SECS) || u.ghost_end.is_some_and(|t| t.elapsed().as_secs_f32() < GHOST_SECS)
+    });
+    if fading {
+        unsafe {
+            SetTimer(Some(state::overlay()), T_GHOST, 15, None);
+        }
+    }
+    if ghost {
+        UI.with(|u| u.borrow_mut().dwell = None);
+        return;
+    }
     let dwell = UI.with(|u| {
         let mut u = u.borrow_mut();
         if !inside {
             u.dwell = None;
+            u.last_out = Some(pt);
             return None;
         }
         Some(*u.dwell.get_or_insert_with(Instant::now))
@@ -4805,6 +4876,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
             }
             T_FACE => render_island_frame(),
+            T_GHOST => {
+                render_island_frame();
+                if ghost_opacity().1 {
+                } else {
+                    let _ = KillTimer(Some(h), T_GHOST);
+                }
+            }
 
             T_BLINK => {
                 if UI.with(|u| u.borrow().isl_vis) {
