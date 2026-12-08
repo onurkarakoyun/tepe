@@ -265,6 +265,8 @@ enum Hit {
     ShelfDragAll,
     /// Raf: new downloads go on the shelf by themselves
     ShelfAuto,
+    /// the shelf's empty space: a press there draws a box to pick files
+    ShelfArea,
     /// Modlar: pick a profile, flip one of its switches, start / end it
     ModeSel(usize),
     ModeSwitch(u32),
@@ -312,6 +314,12 @@ struct Ui {
     dwell: Option<Instant>,
     /// where the mouse was on the last poll while it was outside the island
     last_out: Option<POINT>,
+    /// files are being dragged over the island (it stays open for them)
+    drag_in: bool,
+    /// a button is held near the small island: it takes drags for a moment
+    drag_probe: bool,
+    /// a box being drawn on Raf to pick files: where it began, where it is
+    pick_box: Option<(POINT, POINT)>,
     /// the mouse slid in from the side (along a browser's tab strip): the
     /// island fades away and lets clicks through instead of opening; since when
     ghost: Option<Instant>,
@@ -385,6 +393,9 @@ impl Default for Ui {
             clickthru: false,
             dwell: None,
             last_out: None,
+            drag_in: false,
+            drag_probe: false,
+            pick_box: None,
             ghost: None,
             ghost_end: None,
             leave_at: None,
@@ -529,7 +540,7 @@ fn headline(sessions: &[Session]) -> Option<&Session> {
 
 fn pinned() -> bool {
     input::is_open()
-        || UI.with(|u| u.borrow().pin_open || u.borrow().pin_until.is_some_and(|p| Instant::now() < p))
+        || UI.with(|u| u.borrow().pin_open || u.borrow().drag_in || u.borrow().pin_until.is_some_and(|p| Instant::now() < p))
 }
 
 // ---- fonts ------------------------------------------------------------------
@@ -2897,6 +2908,22 @@ fn set_face_timer(on: bool) {
     }
 }
 
+/// Puts dropped files on Raf and shows them there.
+fn shelve(files: Vec<std::path::PathBuf>) {
+    if files.is_empty() {
+        return;
+    }
+    crate::shelf::add(&files);
+    let msg = if files.len() == 1 { format!("Rafa kondu · {}", crate::shelf::name(&files[0])) } else { format!("{} dosya rafa kondu", files.len()) };
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.tab = Tab::Tray;
+        u.list_scroll = 0;
+        u.notice = Some((msg, Instant::now()));
+    });
+    render();
+}
+
 // ---- click-through ----------------------------------------------------------
 
 /// While small, the notch lets clicks fall through to whatever is below it
@@ -2948,10 +2975,15 @@ fn poll_cursor() {
     }
     let m = if hovered { 3 } else { 0 };
     let inside = pt.x >= r.left - m && pt.x < r.right + m && pt.y >= r.top && pt.y < r.bottom + m;
+    let held = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) } < 0;
     if hovered {
         let left = UI.with(|u| {
             let mut u = u.borrow_mut();
-            if inside {
+            if !held {
+                u.drag_in = false;
+            }
+            // files are being dragged over it: it waits for the drop
+            if inside || u.drag_in {
                 u.leave_at = None;
                 return false;
             }
@@ -2975,6 +3007,29 @@ fn poll_cursor() {
     });
     if open && !inside && !pinned() {
         maybe_collapse();
+    }
+    // a button held near the small island may be a file drag on its way:
+    // take mouse input for a moment so Windows shows the drag to the island
+    // (which opens it), but open by itself only for a real drag of files
+    let probing = UI.with(|u| u.borrow().drag_probe);
+    let near_drag = held && pt.x >= r.left - 24 && pt.x < r.right + 24 && pt.y < r.bottom + 24;
+    if near_drag && clickthru {
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.drag_probe = true;
+            u.ghost = None;
+            u.dwell = None;
+        });
+        set_clickthru(false);
+        return;
+    }
+    if probing {
+        if near_drag {
+            return;
+        }
+        UI.with(|u| u.borrow_mut().drag_probe = false);
+        set_clickthru(true);
+        return;
     }
     if !clickthru {
         if inside {
@@ -4225,6 +4280,47 @@ fn shelf_drag(h: HWND, wp: WPARAM, lp: LPARAM) -> bool {
     true
 }
 
+/// Drawing a box on Raf: every file it touches is picked, like on the desktop.
+fn pick_box_move(lp: LPARAM) -> bool {
+    let pt = lp_point(lp);
+    let picked = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        let (a, _) = u.pick_box?;
+        u.pick_box = Some((a, pt));
+        let (l, r) = (a.x.min(pt.x), a.x.max(pt.x));
+        let (t, b) = (a.y.min(pt.y), a.y.max(pt.y));
+        let mut ix: Vec<usize> = u
+            .hits
+            .iter()
+            .filter_map(|(rc, k)| match k {
+                Hit::ShelfOpen(i) if rc.left < r && rc.right > l && rc.top < b && rc.bottom > t => Some(*i),
+                _ => None,
+            })
+            .collect();
+        ix.dedup();
+        Some(ix)
+    });
+    let Some(ix) = picked else { return false };
+    crate::shelf::set_selected(&ix);
+    render_island_frame();
+    true
+}
+
+fn pick_box_end(h: HWND, lp: LPARAM) -> bool {
+    let Some((a, _)) = UI.with(|u| u.borrow_mut().pick_box.take()) else { return false };
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    let pt = lp_point(lp);
+    let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
+    // barely moved: a plain click on the empty space
+    if (pt.x - a.x).abs() < 4 * dpi / 96 && (pt.y - a.y).abs() < 4 * dpi / 96 {
+        crate::shelf::select_none();
+    }
+    render();
+    true
+}
+
 /// Opens Windows' share window (Quick Share, Bağlantılı Telefon …).
 fn shelf_share(h: HWND, files: &[std::path::PathBuf]) {
     if !crate::shelf::share(h, files) {
@@ -4244,6 +4340,13 @@ fn drag_start(h: HWND, lp: LPARAM) {
         let u = u.borrow();
         u.hits.iter().find(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom).map(|f| f.1)
     });
+    if let Some(Hit::ShelfArea) = file {
+        UI.with(|u| u.borrow_mut().pick_box = Some((pt, pt)));
+        unsafe {
+            SetCapture(h);
+        }
+        return;
+    }
     if let Some(Hit::ShelfOpen(_) | Hit::ShelfDragAll) = file {
         let which = if let Some(Hit::ShelfOpen(i)) = file { Some(i) } else { None };
         UI.with(|u| u.borrow_mut().shelf_press = Some((pt, which)));
@@ -4568,6 +4671,11 @@ fn on_click(h: HWND, lp: LPARAM) {
         }
         Some(Hit::ShelfShareAll) => shelf_share(h, &crate::shelf::targets()),
         Some(Hit::ShelfDragAll) => {}
+        // a click on the shelf's empty space lets go of the picked files
+        Some(Hit::ShelfArea) => {
+            crate::shelf::select_none();
+            render();
+        }
         Some(Hit::ShelfAuto) => {
             crate::shelf::set_auto(!crate::shelf::auto());
             render();
@@ -4949,12 +5057,14 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => {}
         },
         WM_MOUSEMOVE => {
-            if shelf_drag(h, wp, lp) {
+            if pick_box_move(lp) {
+            } else if shelf_drag(h, wp, lp) {
             } else if !drag_move(h, lp) {
                 on_hover(h);
             }
         }
         WM_LBUTTONDOWN => drag_start(h, lp),
+        WM_LBUTTONUP if pick_box_end(h, lp) => {}
         WM_LBUTTONUP if drag_end(h, lp) => {}
         // the island's leave comes from poll_cursor
         WM_MOUSELEAVE if h != state::island() => on_leave(h),
@@ -4985,18 +5095,34 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_DROPFILES if h == state::island() => {
             let files = crate::shelf::dropped(HDROP(wp.0 as *mut _));
-            if !files.is_empty() {
-                crate::shelf::add(&files);
-                let msg = if files.len() == 1 { format!("Rafa kondu · {}", crate::shelf::name(&files[0])) } else { format!("{} dosya rafa kondu", files.len()) };
+            shelve(files);
+        }
+        state::WM_APP_DRAG => match wp.0 {
+            // files came over the island: open on Raf and hold it open
+            1 => {
                 UI.with(|u| {
                     let mut u = u.borrow_mut();
+                    u.drag_in = true;
+                    u.drag_probe = false;
+                    u.ghost = None;
                     u.tab = Tab::Tray;
-                    u.list_scroll = 0;
-                    u.notice = Some((msg, Instant::now()));
                 });
+                set_clickthru(false);
+                on_hover(state::island());
                 render();
             }
-        }
+            0 => UI.with(|u| u.borrow_mut().drag_in = false),
+            _ => {
+                let files = std::mem::take(&mut *crate::shelf::DROPPED.lock().unwrap());
+                UI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    u.drag_in = false;
+                    // stays open a moment to show what landed
+                    u.pin_until = Some(Instant::now() + Duration::from_secs(3));
+                });
+                shelve(files);
+            }
+        },
         WM_DESTROY => {
             if h == state::overlay() {
                 crate::modes::end();

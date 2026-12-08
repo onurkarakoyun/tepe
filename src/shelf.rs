@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use windows::core::{w, Interface, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, SIZE};
+use windows::Win32::Foundation::{HWND, LPARAM, POINTL, SIZE, WPARAM};
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, DROPEFFECT};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, IBindCtx, IDataObject, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Ole::{OleInitialize, IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
@@ -150,8 +153,85 @@ pub fn init(h: HWND) {
     unsafe {
         let _ = OleInitialize(None);
         windows::Win32::UI::Shell::DragAcceptFiles(h, true);
+        // a real drop target, so the island hears a drag arrive (and opens)
+        // before anything is dropped; WM_DROPFILES stays as a fallback
+        let t: IDropTarget = Target { h: h.0 as isize, ok: std::cell::Cell::new(false) }.into();
+        let _ = RegisterDragDrop(h, &t);
     }
     watch_downloads();
+}
+
+/// Files dropped on the island, waiting for the window to take them.
+pub static DROPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[windows::core::implement(IDropTarget)]
+struct Target {
+    h: isize,
+    /// the drag carries files
+    ok: std::cell::Cell<bool>,
+}
+
+fn hdrop_format() -> FORMATETC {
+    FORMATETC { cfFormat: 15 /* CF_HDROP */, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+}
+
+impl Target {
+    fn post(&self, what: usize) {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(self.h as *mut _)), crate::state::WM_APP_DRAG, WPARAM(what), LPARAM(0));
+        }
+    }
+}
+
+impl IDropTarget_Impl for Target_Impl {
+    fn DragEnter(&self, data: windows::core::Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let ok = data.as_ref().is_some_and(|d| unsafe { d.QueryGetData(&hdrop_format()) } == windows::Win32::Foundation::S_OK);
+        self.ok.set(ok);
+        unsafe {
+            *effect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        }
+        if ok {
+            self.post(1);
+        }
+        Ok(())
+    }
+    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        unsafe {
+            *effect = if self.ok.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+        }
+        Ok(())
+    }
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        if self.ok.replace(false) {
+            self.post(0);
+        }
+        Ok(())
+    }
+    fn Drop(&self, data: windows::core::Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        self.ok.set(false);
+        let mut files = Vec::new();
+        if let Some(d) = data.as_ref() {
+            unsafe {
+                if let Ok(mut m) = d.GetData(&hdrop_format()) {
+                    let drop = HDROP(m.u.hGlobal.0);
+                    let n = DragQueryFileW(drop, u32::MAX, None);
+                    for i in 0..n {
+                        let len = DragQueryFileW(drop, i, None) as usize;
+                        let mut buf = vec![0u16; len + 1];
+                        DragQueryFileW(drop, i, Some(&mut buf));
+                        files.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+                    }
+                    ReleaseStgMedium(&mut m);
+                }
+            }
+        }
+        unsafe {
+            *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY };
+        }
+        DROPPED.lock().unwrap().extend(files);
+        self.post(2);
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- drag out
@@ -381,6 +461,12 @@ pub fn toggle_select(i: usize) {
     } else {
         sel.push(p);
     }
+}
+
+/// Picks exactly these (by place on the shelf), as a box drawn over them does.
+pub fn set_selected(ix: &[usize]) {
+    let all = all();
+    *SELECTED.lock().unwrap() = ix.iter().filter_map(|i| all.get(*i).cloned()).collect();
 }
 
 pub fn select_all() {

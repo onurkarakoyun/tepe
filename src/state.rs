@@ -23,6 +23,8 @@ pub const WM_APP_AUDIO: u32 = WM_APP + 7;
 pub const WM_APP_QUIT: u32 = WM_APP + 8;
 /// Cam: a new copy of the screen under the island is ready
 pub const WM_APP_GLASS: u32 = WM_APP + 9;
+/// files are dragged over the island: wparam 1 in, 0 out, 2 dropped
+pub const WM_APP_DRAG: u32 = WM_APP + 10;
 
 /// The app's name, and its little character's.
 pub const APP: &str = "Tepe";

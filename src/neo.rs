@@ -946,6 +946,13 @@ pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
     const PICK: u32 = 0x4C9DFF;
+    // files are being dragged over: the whole shelf is where they land
+    if UI.with(|u| u.borrow().drag_in) {
+        let (x, y, w, h) = ((a.l - si(4)) as f32, (a.t - si(4)) as f32, (a.w() + si(8)) as f32, (a.h() + si(8)) as f32);
+        c.fill_rrect(x, y, w, h, sf(14.0), PICK, 0.10 * ae);
+        c.stroke_rrect(x, y, w, h, sf(14.0), sf(2.0), PICK, 0.85 * ae);
+        c.text(a.l, a.b - si(26), a.w(), si(20), "Bırak, rafta dursun", &f.title, WHITE, ae * 0.9, Align::Center);
+    }
     let files = crate::shelf::all();
     let sel = crate::shelf::selected();
     // a small pill button in the header; returns where the next one ends
@@ -1084,6 +1091,15 @@ pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     if more > 0 {
         c.text(a.r - si(60), a.b - si(16), si(56), si(14), &format!("+{more}"), &f.caps, WHITE, ae * 0.55, Align::Right);
     }
+    // the box being drawn to pick files
+    if let Some((p, q)) = UI.with(|u| u.borrow().pick_box) {
+        let (x, y) = (p.x.min(q.x) as f32, p.y.min(q.y) as f32);
+        let (w, h) = ((p.x - q.x).abs() as f32, (p.y - q.y).abs() as f32);
+        c.fill_rrect(x, y, w, h, sf(4.0), PICK, 0.16 * ae);
+        c.stroke_rrect(x, y, w, h, sf(4.0), sf(1.0), PICK, 0.8 * ae);
+    }
+    // the empty space between and around the files: press to draw a box
+    hit(hits, a.l, top, a.w(), a.b - top, Hit::ShelfArea);
 }
 
 /// An on/off switch, iOS style, at (x, y).

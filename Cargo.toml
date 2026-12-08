@@ -1,12 +1,13 @@
 [package]
 name = "tepe"
-version = "0.11.3"
+version = "0.11.4"
 edition = "2021"
 description = "Tepe: ekran??n tepesinde ki??isel asistan Nova; ??ark??, pil, sistem, Claude Code ve Gemini"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-collections = "0.3"
+windows-core = "0.62"
 
 [build-dependencies]
 embed-resource = "3"
@@ -54,6 +55,7 @@ features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
     "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Graphics_Imaging",
