@@ -236,10 +236,7 @@ fn fullscreen(mon: &RECT) -> bool {
         if fg.is_invalid() {
             return false;
         }
-        let mut cls = [0u16; 64];
-        let n = GetClassNameW(fg, &mut cls) as usize;
-        let c = String::from_utf16_lossy(&cls[..n]);
-        if c == "Progman" || c == "WorkerW" {
+        if crate::overlay::not_an_app(fg) {
             return false;
         }
         let mut r = RECT::default();

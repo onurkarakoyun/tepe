@@ -3142,12 +3142,55 @@ fn exe_of(h: HWND) -> String {
     }
 }
 
+/// The window in front is Windows itself, not something to step aside for:
+/// the desktop, the taskbar, Start, Search, the notification center (these
+/// cover the whole screen, often invisibly, once you are back on the
+/// desktop), a window that is hidden, minimized or cloaked, or Tepe's own.
+pub(crate) fn not_an_app(fg: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return true;
+        }
+        let mut cloaked = 0u32;
+        if windows::Win32::Graphics::Dwm::DwmGetWindowAttribute(fg, windows::Win32::Graphics::Dwm::DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0 {
+            return true;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == std::process::id() {
+            return true;
+        }
+        let mut cls = [0u16; 96];
+        let n = GetClassNameW(fg, &mut cls);
+        let cls = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
+        if matches!(
+            cls.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow"
+                | "TopLevelWindowForOverflowXamlIsland"
+                | "NotifyIconOverflowWindow"
+                | "ForegroundStaging"
+                | "MultitaskingViewFrame"
+                | "TaskSwitcherWnd"
+                | "XamlWindow"
+        ) {
+            return true;
+        }
+        matches!(
+            exe_of(fg).as_str(),
+            "explorer.exe" | "searchhost.exe" | "searchapp.exe" | "startmenuexperiencehost.exe" | "shellexperiencehost.exe" | "shellhost.exe" | "textinputhost.exe" | "lockapp.exe"
+        )
+    }
+}
+
 /// A game, a fullscreen video or a presentation is in front.
 fn game_running() -> bool {
-    if matches!(
-        unsafe { SHQueryUserNotificationState() },
-        Ok(QUNS_BUSY) | Ok(QUNS_RUNNING_D3D_FULL_SCREEN) | Ok(QUNS_PRESENTATION_MODE)
-    ) {
+    let quns = unsafe { SHQueryUserNotificationState() };
+    if matches!(quns, Ok(QUNS_PRESENTATION_MODE)) {
         return true;
     }
     unsafe {
@@ -3155,11 +3198,13 @@ fn game_running() -> bool {
         if fg.is_invalid() || fg == state::overlay() || fg == state::island() {
             return false;
         }
-        let mut cls = [0u16; 64];
-        let n = GetClassNameW(fg, &mut cls);
-        let cls = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
-        if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        // Windows says "busy" for the desktop too (it covers the screen), so
+        // that answer only counts for a real app in front
+        if not_an_app(fg) {
             return false;
+        }
+        if matches!(quns, Ok(QUNS_BUSY) | Ok(QUNS_RUNNING_D3D_FULL_SCREEN)) {
+            return true;
         }
         // borderless fullscreen: covers the whole monitor and is not just maximized
         let mut r = RECT::default();
