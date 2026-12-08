@@ -361,6 +361,9 @@ impl Canvas {
         let h2 = norm([l2[0], l2[1], l2[2] + 1.0]);
         // 1/n for red, green, blue: blue bends most
         const ETA: [f32; 3] = [1.0 / 1.44, 1.0 / 1.50, 1.0 / 1.57];
+        let flat = bd.veiled(veil);
+        let fw = bd.w * bd.s;
+        let fh = bd.h * bd.s;
         self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
             let cov = a * (0.5 - d).clamp(0.0, 1.0);
             if cov <= 0.0 {
@@ -382,21 +385,9 @@ impl Canvas {
             let t = ((-d).max(0.0) / bevel.max(1.0)).clamp(0.0, 1.0);
             if t >= 1.0 {
                 // the flat middle (most of it): straight through, veiled
-                let (sx, sy) = (fx + ox as f32, fy + oy as f32);
-                let u = ((sx - bd.x as f32) / s - 0.5).clamp(0.0, bw - 1.0);
-                let v = ((sy - bd.y as f32) / s - 0.5).clamp(0.0, bh - 1.0);
-                let (iu, iv) = (u as i32, v as i32);
-                let (iu1, iv1) = ((iu + 1).min(bd.w - 1), (iv + 1).min(bd.h - 1));
-                let (fu, fv) = (u - iu as f32, v - iv as f32);
-                let g = |i: i32, j: i32| bd.px[(j * bd.w + i) as usize];
-                let (a00, a10, a01, a11) = (g(iu, iv), g(iu1, iv), g(iu, iv1), g(iu1, iv1));
-                let k = 1.0 - veil;
-                let ch = |sh: u32| {
-                    let c = |q: u32| ((q >> sh) & 255) as f32;
-                    let v = (c(a00) * (1.0 - fu) + c(a10) * fu) * (1.0 - fv) + (c(a01) * (1.0 - fu) + c(a11) * fu) * fv;
-                    ((v * k) as u32).min(255)
-                };
-                over(p, (ch(16) << 16) | (ch(8) << 8) | ch(0), cov);
+                let xx = (qx + ox - bd.x).clamp(0, fw - 1);
+                let yy = (qy + oy - bd.y).clamp(0, fh - 1);
+                over(p, flat[(yy * fw + xx) as usize], cov);
                 return;
             }
             let e = 1.0 - t;
@@ -464,6 +455,33 @@ impl Canvas {
         }
         self.surface(x, y, w, h, r, c, a);
         self.fill_rrect(x, y, w, h, r, c, 0.62 * a);
+    }
+
+    /// A small piece of glass drawn without a backdrop (the taskbar has
+    /// Windows' own bar behind it, nothing worth bending): a light tint,
+    /// lighter at the top where it catches the light, a bright rim along the
+    /// top edge and a faint one all round.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_chip(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, tint: u32, a: f32) {
+        if w <= 2.0 || h <= 2.0 || a <= 0.0 {
+            return;
+        }
+        self.fill_rrect(x, y, w, h, r, tint, 0.10 * a);
+        // the sheen: brighter at the top, gone by the middle
+        let r2 = r.min(w / 2.0).min(h / 2.0);
+        self.each(x, y, w, h, r2, 1.0, |p, d, _, qy| {
+            let t = ((qy as f32 + 0.5 - y) / (h * 0.55)).clamp(0.0, 1.0);
+            let k = (1.0 - t) * (1.0 - t);
+            over(p, 0xFFFFFF, 0.16 * a * k * (0.5 - d).clamp(0.0, 1.0));
+        });
+        self.stroke_rrect(x, y, w, h, r2, 1.0, 0xFFFFFF, 0.13 * a);
+        // the lit top edge, fading toward the corners
+        let (lx, lw) = (x + r2 * 0.8, (w - r2 * 1.6).max(1.0));
+        self.each(lx, y + 1.0, lw, 1.0, 0.0, 0.0, |p, _, qx, _| {
+            let u = ((qx as f32 + 0.5 - lx) / lw).clamp(0.0, 1.0);
+            let k = 1.0 - (2.0 * u - 1.0).powi(2);
+            over(p, 0xFFFFFF, 0.45 * a * k);
+        });
     }
 
     /// Like `surface` for the cards that fade from one color to another.
@@ -587,19 +605,43 @@ impl Canvas {
         let s = w.max(h);
         let scale = nf / s;
         let (ox, oy) = ((s - w) / 2.0, (s - h) / 2.0);
+        // smooth both ways: bilinear when stretched, four samples when shrunk a lot
+        let ss: &[(f32, f32)] = if scale > 2.0 { &[(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] } else { &[(0.0, 0.0)] };
+        let sample = |u: f32, v: f32| -> [f32; 4] {
+            let u = u.clamp(0.0, nf - 1.0);
+            let v = v.clamp(0.0, nf - 1.0);
+            let (iu, iv) = (u as usize, v as usize);
+            let (iu1, iv1) = ((iu + 1).min(n - 1), (iv + 1).min(n - 1));
+            let (fu, fv) = (u - iu as f32, v - iv as f32);
+            let get = |i: usize, j: usize| img.px[j * n + i];
+            let mut out = [0f32; 4];
+            for (k, sh) in [24u32, 16, 8, 0].iter().enumerate() {
+                let c = |p: u32| ((p >> sh) & 255) as f32;
+                let top = c(get(iu, iv)) * (1.0 - fu) + c(get(iu1, iv)) * fu;
+                let bot = c(get(iu, iv1)) * (1.0 - fu) + c(get(iu1, iv1)) * fu;
+                out[k] = top * (1.0 - fv) + bot * fv;
+            }
+            out
+        };
         self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
             let ramp = if soft > 0.0 { edge_ramp(-d, soft) } else { 1.0 };
             let cov = a * ramp * (0.5 - d).clamp(0.0, 1.0);
             if cov <= 0.0 {
                 return;
             }
-            let u = ((qx as f32 + 0.5 - x + ox) * scale).clamp(0.0, nf - 1.0) as usize;
-            let v = ((qy as f32 + 0.5 - y + oy) * scale).clamp(0.0, nf - 1.0) as usize;
-            let sp = img.px[v * n + u];
-            let inv = 1.0 - ((sp >> 24) & 255) as f32 / 255.0 * cov;
+            let mut acc = [0f32; 4];
+            for (sx, sy) in ss {
+                let u = (qx as f32 + 0.5 + sx - x + ox) * scale - 0.5;
+                let v = (qy as f32 + 0.5 + sy - y + oy) * scale - 0.5;
+                let s4 = sample(u, v);
+                for k in 0..4 {
+                    acc[k] += s4[k] / ss.len() as f32;
+                }
+            }
+            let inv = 1.0 - acc[0] / 255.0 * cov;
             let dv = *p;
-            let ch = |sh: u32| ((((sp >> sh) & 255) as f32 * cov + ((dv >> sh) & 255) as f32 * inv).round() as u32).min(255);
-            *p = (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0);
+            let ch = |s: f32, sh: u32| ((s * cov + ((dv >> sh) & 255) as f32 * inv).round() as u32).min(255);
+            *p = (ch(acc[0], 24) << 24) | (ch(acc[1], 16) << 16) | (ch(acc[2], 8) << 8) | ch(acc[3], 0);
         });
     }
 

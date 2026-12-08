@@ -28,6 +28,52 @@ pub struct Backdrop {
     pub px: Vec<u32>,
     /// how light it is on average, 0..1, so the veil can darken light walls more
     pub light: f32,
+    /// full-size, veiled copies (see `veiled`), by veil
+    cache: Mutex<Vec<(u32, Arc<Vec<u32>>)>>,
+}
+
+impl Backdrop {
+    /// The backdrop at screen size, darkened by `veil`: what the flat middle
+    /// of the glass shows, worked out once so a frame only has to copy it.
+    /// Its pixel (X, Y) is the screen's (x + X, y + Y).
+    pub fn veiled(&self, veil: f32) -> Arc<Vec<u32>> {
+        let key = (veil * 1000.0).round() as u32;
+        let mut cache = self.cache.lock().unwrap();
+        if let Some((_, v)) = cache.iter().find(|e| e.0 == key) {
+            return v.clone();
+        }
+        let (fw, fh) = (self.w * self.s, self.h * self.s);
+        let s = self.s as f32;
+        let (bw, bh) = (self.w as f32, self.h as f32);
+        let k = 1.0 - veil;
+        let mut out = vec![0u32; (fw * fh) as usize];
+        for yy in 0..fh {
+            let v = ((yy as f32 + 0.5) / s - 0.5).clamp(0.0, bh - 1.0);
+            let iv = v as i32;
+            let iv1 = (iv + 1).min(self.h - 1);
+            let fv = v - iv as f32;
+            for xx in 0..fw {
+                let u = ((xx as f32 + 0.5) / s - 0.5).clamp(0.0, bw - 1.0);
+                let iu = u as i32;
+                let iu1 = (iu + 1).min(self.w - 1);
+                let fu = u - iu as f32;
+                let g = |i: i32, j: i32| self.px[(j * self.w + i) as usize];
+                let (a00, a10, a01, a11) = (g(iu, iv), g(iu1, iv), g(iu, iv1), g(iu1, iv1));
+                let ch = |sh: u32| {
+                    let c = |q: u32| ((q >> sh) & 255) as f32;
+                    let t = (c(a00) * (1.0 - fu) + c(a10) * fu) * (1.0 - fv) + (c(a01) * (1.0 - fu) + c(a11) * fu) * fv;
+                    ((t * k) as u32).min(255)
+                };
+                out[(yy * fw + xx) as usize] = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+            }
+        }
+        let out = Arc::new(out);
+        if cache.len() >= 4 {
+            cache.remove(0);
+        }
+        cache.push((key, out.clone()));
+        out
+    }
 }
 
 static SHOT: Mutex<Option<Arc<Backdrop>>> = Mutex::new(None);
@@ -166,7 +212,7 @@ fn capture(h: HWND, r: RECT) -> Option<Backdrop> {
             0xFF00_0000 | (sat(c[0]) << 16) | (sat(c[1]) << 8) | sat(c[2])
         })
         .collect();
-    Some(Backdrop { x: r.left, y: r.top, s: SCALE, w: sw, h: sh, px: out, light: light / (255.0 * (sw * sh) as f32) })
+    Some(Backdrop { x: r.left, y: r.top, s: SCALE, w: sw, h: sh, px: out, light: light / (255.0 * (sw * sh) as f32), cache: Mutex::new(Vec::new()) })
 }
 
 fn box_blur(px: &mut [[f32; 3]], w: i32, h: i32, r: i32) {

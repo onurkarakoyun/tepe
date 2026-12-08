@@ -183,7 +183,9 @@ fn refresh(mgr: &Manager, cs: &mut CoverState) {
     }
 }
 
-const COVER_PX: u32 = 160;
+/// Covers are kept as sharp as they come, up to this size: Müzik shows the
+/// art a few hundred pixels wide, and a small copy stretched up looks blocky.
+const COVER_PX: u32 = 512;
 
 fn load_cover(p: &Props) -> Option<Cover> {
     let stream = p.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
@@ -194,8 +196,9 @@ fn load_cover(p: &Props) -> Option<Cover> {
         return None;
     }
     // scale the short side to COVER_PX, then crop the center square
-    let n = COVER_PX;
     let side = w.min(h) as u64;
+    // never blown up: a small thumbnail stays its own size
+    let n = (side as u32).clamp(96, COVER_PX);
     let (sw, sh) = ((w as u64 * n as u64 / side) as u32, (h as u64 * n as u64 / side) as u32);
     let t = BitmapTransform::new().ok()?;
     t.SetScaledWidth(sw.max(n)).ok()?;

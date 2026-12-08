@@ -16,6 +16,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, IBindCtx, IData
 use windows::Win32::System::Ole::{OleInitialize, IDropSource, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
+    BHID_DataObject, SHCreateShellItemArrayFromIDLists,
     DragFinish, DragQueryFileW, FOLDERID_Downloads, IDataTransferManagerInterop, IShellItem, IShellItemImageFactory, SHCreateDataObject, SHCreateItemFromParsingName, SHDoDragDrop, SHGetKnownFolderPath,
     SHParseDisplayName, ShellExecuteW, HDROP, KF_FLAG_DEFAULT, SIIGBF_BIGGERSIZEOK, SIIGBF_CROPTOSQUARE,
 };
@@ -251,7 +252,12 @@ pub fn drag_out(h: HWND, paths: &[PathBuf], mv: bool) -> bool {
     }
     let list: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
     let done = unsafe {
-        match SHCreateDataObject::<_, IDataObject>(None, Some(&list), None::<&IDataObject>) {
+        // the files as Explorer itself hands them out (a shell item array's
+        // data object: file names, shell IDs and all), so a folder takes them
+        let data = SHCreateShellItemArrayFromIDLists(&list)
+            .and_then(|a| a.BindToHandler::<_, IDataObject>(None::<&IBindCtx>, &BHID_DataObject))
+            .or_else(|_| SHCreateDataObject::<_, IDataObject>(None, Some(&list), None::<&IDataObject>));
+        match data {
             Ok(data) => {
                 let fx = if mv { DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK } else { DROPEFFECT_COPY | DROPEFFECT_LINK };
                 SHDoDragDrop(Some(h), &data, None::<&IDropSource>, fx).is_ok_and(|e| e != DROPEFFECT_NONE)

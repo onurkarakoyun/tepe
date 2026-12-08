@@ -611,7 +611,7 @@ fn render(area: &RECT, tb: &RECT, dpi: u32, bg: u32, force: bool) {
     let sig = BAR.with(|b| {
         let b = b.borrow();
         let mut hs = DefaultHasher::new();
-        (w, h, tb.right - tb.left, dpi, strip_w, bg, &b.active).hash(&mut hs);
+        (w, h, tb.right - tb.left, dpi, strip_w, bg, &b.active, state::settings().glass()).hash(&mut hs);
         for a in &b.apps {
             (&a.key, a.wins.len(), a.icon.is_some()).hash(&mut hs);
         }
@@ -636,9 +636,15 @@ fn render(area: &RECT, tb: &RECT, dpi: u32, bg: u32, force: bool) {
         let pad = si(5);
         let ph = h - pad * 2;
         let pr = sf(10.0);
+        // Cam: the pills and buttons are little pieces of glass
+        let glass = state::settings().glass();
         let pill = |c: &mut Canvas, x: i32, pw: i32| {
-            c.fill_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, fg, if light { 0.05 } else { 0.06 });
-            c.stroke_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, sf(1.0), fg, 0.08);
+            if glass {
+                c.glass_chip(x as f32, pad as f32, pw as f32, ph as f32, pr, fg, if light { 0.6 } else { 0.9 });
+            } else {
+                c.fill_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, fg, if light { 0.05 } else { 0.06 });
+                c.stroke_rrect(x as f32, pad as f32, pw as f32, ph as f32, pr, sf(1.0), fg, 0.08);
+            }
         };
         let hov = |k: BHit| b.hover == Some(k);
 
@@ -667,7 +673,16 @@ fn render(area: &RECT, tb: &RECT, dpi: u32, bg: u32, force: bool) {
             let app = if let BHit::App(j) = k { b.apps.get(j) } else { None };
             let active = app.is_some_and(|a| b.active.as_ref() == Some(&a.key));
             let (bx, bw) = (x as f32 + sf(2.0), (cell - si(4)) as f32);
-            if active {
+            if glass {
+                // every button is glass; the open app's is tinted, the
+                // hovered one a little brighter
+                if active {
+                    c.glass_chip(bx, cy as f32, bw, cell as f32, sf(8.0), ORANGE, 1.6);
+                    c.stroke_rrect(bx, cy as f32, bw, cell as f32, sf(8.0), sf(1.3), ORANGE, 0.75);
+                } else {
+                    c.glass_chip(bx, cy as f32, bw, cell as f32, sf(8.0), fg, if hov(k) { 1.0 } else { 0.45 });
+                }
+            } else if active {
                 c.fill_rrect(bx, cy as f32, bw, cell as f32, sf(8.0), ORANGE, 0.16);
                 c.stroke_rrect(bx, cy as f32, bw, cell as f32, sf(8.0), sf(1.6), ORANGE, 0.95);
             } else if hov(k) {

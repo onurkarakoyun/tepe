@@ -318,6 +318,8 @@ struct Ui {
     drag_in: bool,
     /// a button is held near the small island: it takes drags for a moment
     drag_probe: bool,
+    /// when the last frame of the open / close move was drawn
+    anim_last: Option<Instant>,
     /// a box being drawn on Raf to pick files: where it began, where it is
     pick_box: Option<(POINT, POINT)>,
     /// the mouse slid in from the side (along a browser's tab strip): the
@@ -395,6 +397,7 @@ impl Default for Ui {
             last_out: None,
             drag_in: false,
             drag_probe: false,
+            anim_last: None,
             pick_box: None,
             ghost: None,
             ghost_end: None,
@@ -1310,7 +1313,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
         crate::glass::set_open(t > 0.0);
         match crate::glass::current() {
             Some(b) => {
-                let veil = ((0.30 + 0.45 * b.light) * lerp(1.1, 1.0, t)).min(0.85);
+                // the same veil all the way open, so its full-size copy is made once
+                let veil = (0.30 + 0.45 * b.light).min(0.85);
                 let bevel = lerp(sf(9.0), sf(22.0), t).min(ph * 0.45);
                 c.liquid_glass(px, -pr, pw, ph + pr, pr, &b, gox, goy, bevel, sf(30.0), veil, 1.0);
                 c.glass = Some(crate::canvas::Glass { bd: b, ox: gox, oy: goy, veil, unit: sf(1.0) });
@@ -3189,33 +3193,35 @@ pub(crate) fn not_an_app(fg: HWND) -> bool {
 
 /// A game, a fullscreen video or a presentation is in front.
 fn game_running() -> bool {
-    let quns = unsafe { SHQueryUserNotificationState() };
-    if matches!(quns, Ok(QUNS_PRESENTATION_MODE)) {
-        return true;
-    }
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_invalid() || fg == state::overlay() || fg == state::island() {
-            return false;
-        }
-        // Windows says "busy" for the desktop too (it covers the screen), so
-        // that answer only counts for a real app in front
-        if not_an_app(fg) {
-            return false;
-        }
-        if matches!(quns, Ok(QUNS_BUSY) | Ok(QUNS_RUNNING_D3D_FULL_SCREEN)) {
+        // a presentation, wherever it runs
+        if matches!(SHQueryUserNotificationState(), Ok(QUNS_PRESENTATION_MODE)) {
             return true;
         }
-        // borderless fullscreen: covers the whole monitor and is not just maximized
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || fg == state::overlay() || fg == state::island() || not_an_app(fg) {
+            return false;
+        }
+        // only what is in front on the island's own monitor counts: a window
+        // clicked on another monitor never hides it. (Windows' own "busy"
+        // answer is not used: it is one answer for every monitor, and it says
+        // busy for the desktop too.)
+        let mine = MonitorFromWindow(state::island(), MONITOR_DEFAULTTONEAREST);
+        let theirs = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if mine != theirs {
+            return false;
+        }
+        // a game by name, or anything covering the whole monitor (taskbar
+        // included) without just being maximized
+        if GAMES.contains(&exe_of(fg).as_str()) {
+            return true;
+        }
         let mut r = RECT::default();
         let _ = GetWindowRect(fg, &mut r);
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let _ = GetMonitorInfoW(theirs, &mut mi);
         let m = mi.rcMonitor;
-        if r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && !IsZoomed(fg).as_bool() {
-            return true;
-        }
-        GAMES.contains(&exe_of(fg).as_str())
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && !IsZoomed(fg).as_bool()
     }
 }
 
@@ -3234,6 +3240,7 @@ fn check_game() {
             for t in [T_ANIM, T_PROGRESS, T_MARQUEE, T_FACE, T_BLINK, T_POLL] {
                 let _ = KillTimer(Some(h), t);
             }
+            fast_timers(false);
             UI.with(|u| {
                 let mut u = u.borrow_mut();
                 u.face_on = false;
@@ -3911,7 +3918,7 @@ fn open_island(tab: Tab) {
     });
     if start {
         unsafe {
-            SetTimer(Some(state::overlay()), T_ANIM, 15, None);
+            SetTimer(Some(state::overlay()), T_ANIM, 10, None);
         }
     } else {
         render();
@@ -3961,7 +3968,7 @@ fn maybe_collapse() {
     });
     if go {
         unsafe {
-            SetTimer(Some(state::overlay()), T_ANIM, 15, None);
+            SetTimer(Some(state::overlay()), T_ANIM, 10, None);
         }
     }
 }
@@ -4081,7 +4088,7 @@ fn on_hover(h: HWND) {
         }
         unsafe {
             if island && set.expand {
-                SetTimer(Some(state::overlay()), T_ANIM, 15, None);
+                SetTimer(Some(state::overlay()), T_ANIM, 10, None);
             }
             SetTimer(Some(state::overlay()), T_MARQUEE, 33, None);
         }
@@ -4113,15 +4120,43 @@ fn on_leave(h: HWND) {
     render();
 }
 
+/// How long opening (or closing) takes, start to end.
+const ANIM_SECS: f32 = 0.24;
+
+/// While the island moves, Windows' timers tick every millisecond or so
+/// instead of every 15.6 ms, so the frames come evenly.
+fn fast_timers(on: bool) {
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ON.swap(on, Ordering::Relaxed) != on {
+        unsafe {
+            if on {
+                windows::Win32::Media::timeBeginPeriod(1);
+            } else {
+                windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 fn anim_step(h: HWND) {
+    // by the clock, not by frames: a slow frame skips ahead instead of
+    // slowing the whole move down
     let (done, t) = UI.with(|u| {
         let mut u = u.borrow_mut();
-        let step = 0.11;
+        let now = Instant::now();
+        let dt = u.anim_last.map_or(1.0 / 60.0, |l| now.duration_since(l).as_secs_f32()).clamp(0.001, 0.05);
+        u.anim_last = Some(now);
+        let step = dt / ANIM_SECS;
         u.t = if u.target > u.t { (u.t + step).min(u.target) } else { (u.t - step).max(u.target) };
         (u.t == u.target, u.t)
     });
+    if !done {
+        fast_timers(true);
+    }
     render_island_frame();
     if done {
+        UI.with(|u| u.borrow_mut().anim_last = None);
+        fast_timers(false);
         unsafe {
             let _ = KillTimer(Some(h), T_ANIM);
             if t >= 1.0 {
