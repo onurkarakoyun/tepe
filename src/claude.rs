@@ -223,6 +223,49 @@ pub fn run_hook() {
     }
 }
 
+/// `tepe.exe statusline`: Claude Code hands its status line command the
+/// plan's real limits (`rate_limits`). They are kept in
+/// %APPDATA%\Tepe\limitler.json for the island, and a short line is printed.
+pub fn run_statusline() {
+    let mut raw = String::new();
+    let _ = std::io::stdin().take(4 << 20).read_to_string(&mut raw);
+    let v = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
+    let rl = &v["rate_limits"];
+    let pct = |k: &str| rl[k]["used_percentage"].as_f64();
+    let at = |k: &str| {
+        let r = &rl[k]["resets_at"];
+        r.as_i64().or_else(|| r.as_f64().map(|f| f as i64))
+    };
+    let (five, week) = (pct("five_hour"), pct("seven_day"));
+    if five.is_some() || week.is_some() {
+        if let Some(path) = crate::usage::limits_path() {
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let out = json!({
+                "five": five, "five_reset": at("five_hour"),
+                "week": week, "week_reset": at("seven_day"),
+                "at": crate::usage::now_unix(),
+            });
+            let _ = std::fs::write(&path, out.to_string());
+            unsafe {
+                if let Ok(h) = FindWindowW(w!("TepeWindow"), PCWSTR::null()) {
+                    let _ = PostMessageW(Some(h), crate::state::WM_APP_UPDATE, WPARAM(1), LPARAM(0));
+                }
+            }
+        }
+    }
+    let model = v["model"]["display_name"].as_str().unwrap_or("Claude");
+    let mut line = model.to_string();
+    if let Some(f) = five {
+        line += &format!(" · 5 saat %{f:.0}");
+    }
+    if let Some(w) = week {
+        line += &format!(" · hafta %{w:.0}");
+    }
+    println!("{line}");
+}
+
 // ---- state in the running app -----------------------------------------------
 
 pub fn label(tool: &str, target: &str) -> String {
@@ -430,7 +473,13 @@ pub fn refresh_hook_path() {
                 g["hooks"].as_array().is_some_and(|a| a.iter().any(|x| s(x, "command") != exe))
             })
         });
-    if stale {
+    // older versions set no status line; or it points at an old path
+    let line = root.get("statusLine").map(|v| s(v, "command").to_string());
+    let line_stale = match &line {
+        None => true,
+        Some(c) => c.to_lowercase().contains("tepe.exe") && !c.contains(&exe),
+    };
+    if stale || (line_stale && hooks_installed()) {
         let _ = install(true);
     }
 }
@@ -482,6 +531,16 @@ pub fn install(on: bool) -> Result<(), String> {
     hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
     if hooks.is_empty() {
         obj.remove("hooks");
+    }
+    // the status line brings the plan's real limits; one the user set is kept
+    let ours = |v: &Value| s(v, "command").to_lowercase().ends_with("statusline") && s(v, "command").to_lowercase().contains("tepe.exe");
+    let theirs = obj.get("statusLine").is_some_and(|v| !ours(v));
+    if !theirs {
+        if on {
+            obj.insert("statusLine".into(), json!({ "type": "command", "command": format!("\"{exe}\" statusline") }));
+        } else {
+            obj.remove("statusLine");
+        }
     }
 
     if let Some(dir) = path.parent() {

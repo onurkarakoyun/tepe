@@ -37,7 +37,7 @@ fn hit(hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, w: i32, h: i32, k: Hit) {
 #[allow(clippy::too_many_arguments)]
 fn button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, w: i32, h: i32, label: &str, primary: bool, k: Hit, ae: f32) {
     if primary {
-        c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, ae);
+        c.solid(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, ae);
         c.text(x, y, w, h, label, &f.title, 0x101010, ae, Align::Center);
     } else {
         c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.11 * ae);
@@ -51,7 +51,7 @@ fn button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32
 /// A segment of a small switch: solid white when on, glass (or faint) off.
 fn pill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, ae: f32) {
     if on {
-        c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.92 * ae);
+        c.solid(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.92 * ae);
     } else {
         c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.1 * ae);
     }
@@ -61,7 +61,7 @@ fn round_button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, cx: i32,
     let (x, y) = (cx - d / 2, cy - d / 2);
     let (bg, ba, fg) = if primary { (WHITE, 1.0, 0x101010) } else { (WHITE, 0.14, WHITE) };
     if primary {
-        c.fill_rrect(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
+        c.solid(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
     } else {
         c.surface(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
     }
@@ -275,7 +275,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     let bw = si(26);
     let (g, k) = if active { (if running { ICON_PAUSE } else { ICON_PLAY }, Hit::TimerToggle) } else { (ICON_PLAY, Hit::TimerStart(fm)) };
     let (bx, by) = (x + side - pad - bw, a.t + h - pad - bw);
-    c.fill_rrect(bx as f32, by as f32, bw as f32, bw as f32, bw as f32 / 2.0, 0x8B78FF, ae);
+    c.solid(bx as f32, by as f32, bw as f32, bw as f32, bw as f32 / 2.0, 0x8B78FF, ae);
     c.text(bx, by, bw, bw, g, &f.small_icon, WHITE, ae, Align::Center);
     hit(hits, bx, by, bw, bw, k);
     hit(hits, x, a.t, side, h, Hit::Tab(Tab::Timer));
@@ -473,7 +473,7 @@ pub(super) fn todo(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     // ---- the list
     let rx = a.l + lw + si(18);
     let rw = a.r - rx;
-    c.fill_rrect((rx - si(10)) as f32, a.t as f32, 1.0, a.h() as f32, 0.0, WHITE, 0.08 * ae);
+    c.surface((rx - si(10)) as f32, a.t as f32, 1.0, a.h() as f32, 0.0, WHITE, 0.08 * ae);
     let ah = si(30);
     let ay = a.b - ah;
     if ts.is_empty() {
@@ -670,7 +670,7 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     let span = ((h1 - h0) * 60) as f32;
     let ly = a.b - si(32);
     let xm = |m: i32| a.l as f32 + (m - h0 * 60) as f32 / span * a.w() as f32;
-    c.fill_rrect(a.l as f32, ly as f32, a.w() as f32, sf(1.0), 0.0, WHITE, 0.18 * ae);
+    c.surface(a.l as f32, ly as f32, a.w() as f32, sf(1.0), 0.0, WHITE, 0.18 * ae);
     let step = if h1 - h0 > 12 { 4 } else { 2 };
     let mut hh = h0;
     while hh <= h1 {
@@ -796,8 +796,11 @@ pub(super) fn claude(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     let rx = a.l + lw + si(16);
     let rw = a.r - rx;
     let title = if s.prompt.is_empty() { s.project.clone() } else { s.prompt.clone() };
-    scroll_text(c, rx, a.t - si(4), rw, si(24), &title, &f.title_big, WHITE, ae, dpi);
-    let py = a.t + si(24);
+    // the plan's limits stay in sight while it works
+    let mw = si(210);
+    scroll_text(c, rx, a.t - si(4), rw - mw - si(12), si(24), &title, &f.title_big, WHITE, ae, dpi);
+    super::draw_limits(c, a.r - mw, a.t - si(4), mw, f, ae, dpi);
+    let py = a.t + si(30);
     let ph = a.b - si(30) - py;
     c.surface(rx as f32, py as f32, rw as f32, ph as f32, sf(10.0), WHITE, 0.05 * ae);
     let ip = si(10);
@@ -885,7 +888,7 @@ pub(super) fn clips(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
         let y = a.t + (i - start) as i32 * rh;
         let h = rh - si(4);
         if i > start {
-            c.fill_rrect(a.l as f32, (y - si(2)) as f32, a.w() as f32, 1.0, 0.0, WHITE, 0.06 * ae);
+            c.surface(a.l as f32, (y - si(2)) as f32, a.w() as f32, 1.0, 0.0, WHITE, 0.06 * ae);
         }
         let tx = a.l + kw;
         let tw = a.w() - kw - right;

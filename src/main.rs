@@ -35,5 +35,9 @@ fn main() {
         claude::run_hook();
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("statusline") {
+        claude::run_statusline();
+        return;
+    }
     overlay::run();
 }

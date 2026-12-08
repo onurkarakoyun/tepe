@@ -1142,7 +1142,7 @@ const TAB_ORDER: [Tab; 15] = [
 
 /// Card background used across the tabs.
 fn card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: f32, a: f32) {
-    c.fill_rrect(x as f32, y as f32, w as f32, h as f32, r, WHITE, 0.07 * a);
+    c.surface(x as f32, y as f32, w as f32, h as f32, r, WHITE, 0.07 * a);
     c.stroke_rrect(x as f32, y as f32, w as f32, h as f32, r, 1.0, WHITE, 0.05 * a);
 }
 
@@ -1490,7 +1490,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let by = eh - si(46);
         let bh = si(32);
         let mut x = ex + pad;
-        let gear_x = ex + ew - pad - bh;
+        // the new look opens the settings from the ••• at the top, so its
+        // tab bar has no gear
+        let gear_x = if neo { ex + ew - pad + si(10) } else { ex + ew - pad - bh };
         // the new look: a "+" on the left (a quick to-do) and the open tab's
         // name in small monospaced capitals
         if neo {
@@ -1572,8 +1574,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
             hits.push((RECT { left: x, top: by, right: x + w, bottom: by + bh }, Hit::Tab(tb)));
             x += w;
         }
-        c.text(gear_x, by, bh, bh, ICON_GEAR, &f.icon, WHITE, ae * 0.6, Align::Center);
-        hits.push((RECT { left: gear_x, top: by, right: gear_x + bh, bottom: by + bh }, Hit::Settings));
+        if !neo {
+            c.text(gear_x, by, bh, bh, ICON_GEAR, &f.icon, WHITE, ae * 0.6, Align::Center);
+            hits.push((RECT { left: gear_x, top: by, right: gear_x + bh, bottom: by + bh }, Hit::Settings));
+        }
 
         // content area
         // the new tab's content slides in from the side of the old one
@@ -1659,7 +1663,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     if room2 {
                                         let bx = x + w - si(10) - bw;
                                         let byy = y + (h - bw) / 2;
-                                        c.fill_rrect(bx as f32, byy as f32, bw as f32, bw as f32, bw as f32 / 2.0, WHITE, 0.12 * ae);
+                                        c.surface(bx as f32, byy as f32, bw as f32, bw as f32, bw as f32 / 2.0, WHITE, 0.12 * ae);
                                         let g = if md.playing { ICON_PAUSE } else { ICON_PLAY };
                                         c.text(bx, byy, bw, bw, g, &f.icon, WHITE, ae, Align::Center);
                                         hits.push((RECT { left: bx, top: byy, right: bx + bw, bottom: byy + bw }, Hit::Media(Cmd::Toggle)));
@@ -1708,7 +1712,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     for (g, cmd, bigb) in [(ICON_PREV, Cmd::Prev, false), (play, Cmd::Toggle, true), (ICON_NEXT, Cmd::Next, false)] {
                         let bw = si(36);
                         if bigb {
-                            c.fill_rrect(bx as f32 + sf(3.0), ctl_y as f32, (bw - si(6)) as f32, bh2 as f32, bh2 as f32 / 2.0, WHITE, 0.12 * ae);
+                            c.surface(bx as f32 + sf(3.0), ctl_y as f32, (bw - si(6)) as f32, bh2 as f32, bh2 as f32 / 2.0, WHITE, 0.12 * ae);
                         }
                         c.text(bx, ctl_y, bw, bh2, g, if bigb { &f.icon_big } else { &f.icon }, WHITE, ae, Align::Center);
                         hits.push((RECT { left: bx, top: ctl_y, right: bx + bw, bottom: ctl_y + bh2 }, Hit::Media(cmd)));
@@ -1862,7 +1866,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             _ => {
                                 let bw = (tw3 - si(20)) as f32;
                                 let byy = (ty + th - si(10)) as f32;
-                                c.fill_rrect((tx + si(10)) as f32, byy, bw, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
+                                c.surface((tx + si(10)) as f32, byy, bw, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
                                 c.fill_rrect((tx + si(10)) as f32, byy, bw * (frac / 100.0).clamp(0.0, 1.0), sf(4.0), sf(2.0), *col, ae);
                             }
                         }
@@ -1902,7 +1906,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         }
                         let bar_w = (cw2 - si(20)) as f32;
                         let byy = (y + chh - si(if tall { 16 } else { 9 })) as f32;
-                        c.fill_rrect((x + si(10)) as f32, byy, bar_w, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
+                        c.surface((x + si(10)) as f32, byy, bar_w, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
                         if let Some(l) = b.level {
                             let fill = level_color(Some(l), b.charging, 0x5AD15A);
                             c.fill_rrect((x + si(10)) as f32, byy, bar_w * l as f32 / 100.0, sf(4.0), sf(2.0), fill, ae);
@@ -1939,17 +1943,17 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 // progress
                 let by2 = py + ph2 + si(16);
                 let frac = if active && !total.is_zero() { 1.0 - rem.as_secs_f32() / total.as_secs_f32() } else { 0.0 };
-                c.fill_rrect(ml as f32, by2 as f32, mw as f32, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
+                c.surface(ml as f32, by2 as f32, mw as f32, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
                 c.fill_rrect(ml as f32, by2 as f32, mw as f32 * frac.clamp(0.0, 1.0), sf(5.0), sf(2.5), 0xF7B08C, ae);
                 if active {
                     let cy2 = by2 + si(14);
                     let bw = si(110);
                     let lbl = if running { "Duraklat" } else { "Devam et" };
-                    c.fill_rrect(ml as f32, cy2 as f32, bw as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.14 * ae);
+                    c.surface(ml as f32, cy2 as f32, bw as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.14 * ae);
                     c.text(ml, cy2, bw, ph2, lbl, &f.title, WHITE, ae, Align::Center);
                     hits.push((RECT { left: ml, top: cy2, right: ml + bw, bottom: cy2 + ph2 }, Hit::TimerToggle));
                     let rx = ml + bw + gap;
-                    c.fill_rrect(rx as f32, cy2 as f32, bw as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.07 * ae);
+                    c.surface(rx as f32, cy2 as f32, bw as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.07 * ae);
                     c.text(rx, cy2, bw, ph2, "Sıfırla", &f.title, WHITE, ae * 0.8, Align::Center);
                     hits.push((RECT { left: rx, top: cy2, right: rx + bw, bottom: cy2 + ph2 }, Hit::TimerReset));
                 }
@@ -1961,7 +1965,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     c.text(ml, mt + si(52), mw, si(18), "etkinlikler 15 dakikada bir güncellenir.", &f.sub, WHITE, ae * 0.55, Align::Left);
                     let (bw, bh3) = (si(130), si(30));
                     let byy = mt + si(84);
-                    c.fill_rrect(ml as f32, byy as f32, bw as f32, bh3 as f32, sf(15.0), WHITE, 0.14 * ae);
+                    c.surface(ml as f32, byy as f32, bw as f32, bh3 as f32, sf(15.0), WHITE, 0.14 * ae);
                     c.text(ml, byy, bw, bh3, "Ayarları aç", &f.title, WHITE, ae, Align::Center);
                     hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
                 } else {
@@ -1989,7 +1993,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let title = format!("{} {}", crate::i18n::month_full((mm - 1) as usize), yy);
                     c.text(ml + si(26), gy0, gw - si(52), hh2, &title, &f.title, WHITE, ae, Align::Center);
                     for (x, glyph, hit) in [(ml, "\u{E76B}", Hit::CalPrev), (ml + gw - si(24), "\u{E76C}", Hit::CalNext)] {
-                        c.fill_rrect(x as f32, gy0 as f32, si(24) as f32, hh2 as f32, sf(10.0), WHITE, 0.08 * ae);
+                        c.surface(x as f32, gy0 as f32, si(24) as f32, hh2 as f32, sf(10.0), WHITE, 0.08 * ae);
                         c.text(x, gy0, si(24), hh2, glyph, &f.small_icon, WHITE, ae * 0.8, Align::Center);
                         hits.push((RECT { left: x, top: gy0, right: x + si(24), bottom: gy0 + hh2 }, hit));
                     }
@@ -2025,7 +2029,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     // ---- the chosen day's events
                     let rx = ml + gw + si(16);
                     let rw = mr - rx;
-                    c.fill_rrect((rx - si(8)) as f32, mt as f32, 1.0, (mh - si(4)) as f32, 0.0, WHITE, 0.08 * ae);
+                    c.surface((rx - si(8)) as f32, mt as f32, 1.0, (mh - si(4)) as f32, 0.0, WHITE, 0.08 * ae);
                     let (_, sm, sd) = extras::civil_from_days(sel);
                     let wd = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"][extras::weekday(sel) as usize];
                     let head = match sel - today {
@@ -2090,7 +2094,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         c.text(mr - si(124), y, si(86), rh - si(4), lbl, &f.label, WHITE, ae * a2, Align::Right);
                         // × forgets it
                         let dx = mr - si(32);
-                        c.fill_rrect((dx + si(4)) as f32, (y + si(5)) as f32, si(20) as f32, si(20) as f32, sf(10.0), WHITE, 0.08 * ae);
+                        c.surface((dx + si(4)) as f32, (y + si(5)) as f32, si(20) as f32, si(20) as f32, sf(10.0), WHITE, 0.08 * ae);
                         c.text(dx + si(4), y + si(5), si(20), si(20), ICON_CLEAR, &f.small_icon, WHITE, ae * 0.7, Align::Center);
                         hits.push((RECT { left: dx, top: y, right: mr, bottom: y + rh - si(4) }, Hit::ClipDel(i)));
                         hits.push((RECT { left: ml, top: y, right: dx, bottom: y + rh - si(4) }, Hit::Copy(i)));
@@ -2142,7 +2146,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         }
                     }
                     let (bw, bh3) = (si(62), si(26));
-                    c.fill_rrect((mr - bw) as f32, mt as f32, bw as f32, bh3 as f32, sf(13.0), WHITE, 0.1 * ae);
+                    c.surface((mr - bw) as f32, mt as f32, bw as f32, bh3 as f32, sf(13.0), WHITE, 0.1 * ae);
                     c.text(mr - bw, mt, bw, bh3, "Temizle", &f.label, WHITE, ae * 0.85, Align::Center);
                     hits.push((RECT { left: mr - bw, top: mt, right: mr, bottom: mt + bh3 }, Hit::NotifClear));
                 }
@@ -2160,7 +2164,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         c.text(ml, mt + si(46), mw, si(18), "Ayarlar › Futbol'dan lig ve favori takım seç.", &f.sub, WHITE, ae * 0.5, Align::Left);
                         let (bw, bh3) = (si(130), si(30));
                         let byy = mt + si(76);
-                        c.fill_rrect(ml as f32, byy as f32, bw as f32, bh3 as f32, sf(15.0), WHITE, 0.14 * ae);
+                        c.surface(ml as f32, byy as f32, bw as f32, bh3 as f32, sf(15.0), WHITE, 0.14 * ae);
                         c.text(ml, byy, bw, bh3, "Ayarları aç", &f.title, WHITE, ae, Align::Center);
                         hits.push((RECT { left: ml, top: byy, right: ml + bw, bottom: byy + bh3 }, Hit::Settings));
                     }
@@ -2264,7 +2268,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     };
                                     c.text(ml + si(6), y + si(3), sw, si(16), &when, &f.label, wc, ae, Align::Center);
                                     c.text(ml + si(6), y + si(18), sw, si(14), &sub, &f.small, WHITE, ae * 0.4, Align::Center);
-                                    c.fill_rrect((ml + sw + si(10)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
+                                    c.surface((ml + sw + si(10)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
                                     let tx = ml + sw + si(20);
                                     // scores sit in a column at the right, before the star
                                     let scx = mr - si(34);
@@ -2273,7 +2277,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                         let ry = y + si(2) + row as i32 * lh;
                                         match crate::football::logo(id) {
                                             Some(lg) => c.image(&lg, tx as f32, (ry + (lh - si(14)) / 2) as f32, sf(14.0), 0.0, ae),
-                                            None => c.fill_rrect(tx as f32 + sf(2.0), (ry + lh / 2 - si(5)) as f32, sf(10.0), sf(10.0), sf(5.0), WHITE, 0.15 * ae),
+                                            None => c.surface(tx as f32 + sf(2.0), (ry + lh / 2 - si(5)) as f32, sf(10.0), sf(10.0), sf(5.0), WHITE, 0.15 * ae),
                                         }
                                         let lost = m.phase == Phase::Done && goals < other;
                                         let fw = if m.phase != Phase::Pre && goals > other { &f.title } else { &f.body };
@@ -2287,7 +2291,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     let ix = tx + mw / 2 + si(6);
                                     let info = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| format!("\u{26BD} {} {}", e.min, e.player.rsplit(' ').next().unwrap_or(""))).unwrap_or_default();
                                     c.text(ix, y, scx - si(36) - ix, hgt, &info, &f.small, WHITE, ae * 0.55, Align::Right);
-                                    c.fill_rrect((scx - si(30)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
+                                    c.surface((scx - si(30)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
                                     let star = if m.fav { "\u{E735}" } else { "\u{E734}" };
                                     c.text(mr - si(30), y, si(24), hgt, star, &f.small_icon, if m.fav { 0xF7B08C } else { WHITE }, ae * if m.fav { 1.0 } else { 0.3 }, Align::Center);
                                     hits.push((RECT { left: ml, top: y, right: mr, bottom: y + hgt }, Hit::FbMatch(*k)));
@@ -2304,7 +2308,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 // sub-views share a header with a back button
                 let head = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, title: &str, right: &str| {
                     let hh = si(24);
-                    c.fill_rrect(ml as f32, mt as f32, hh as f32, hh as f32, sf(12.0), WHITE, 0.1 * ae);
+                    c.surface(ml as f32, mt as f32, hh as f32, hh as f32, sf(12.0), WHITE, 0.1 * ae);
                     c.text(ml, mt, hh, hh, "\u{E72B}", &f.small_icon, WHITE, ae * 0.9, Align::Center);
                     hits.push((RECT { left: ml, top: mt, right: ml + hh, bottom: mt + hh }, Hit::Tool(ToolAct::Back)));
                     c.text(ml + hh + si(10), mt, mw / 2, hh, title, &f.title, WHITE, ae, Align::Left);
@@ -2363,7 +2367,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     let x = ml + (k % cols) as i32 * (cw + gap);
                                     let y = top + (k / cols) as i32 * rh;
                                     let hgt = rh - si(6);
-                                    c.fill_rrect(x as f32, y as f32, cw as f32, hgt as f32, sf(8.0), WHITE, 0.07 * ae);
+                                    c.surface(x as f32, y as f32, cw as f32, hgt as f32, sf(8.0), WHITE, 0.07 * ae);
                                     c.text(x + si(8), y, si(16), hgt, "\u{E768}", &f.small_icon, orange, ae * 0.8, Align::Left);
                                     let epic = game.store == "Epic";
                                     c.text(x + si(26), y, cw - if epic { si(64) } else { si(32) }, hgt, &game.name, &f.body, WHITE, ae, Align::Left);
@@ -2459,7 +2463,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             if let Some((g, a2)) = small {
                                 let bx = x + tw - si(28);
                                 let by = y + si(6);
-                                c.fill_rrect(bx as f32, by as f32, si(22) as f32, si(22) as f32, sf(11.0), WHITE, 0.1 * ae);
+                                c.surface(bx as f32, by as f32, si(22) as f32, si(22) as f32, sf(11.0), WHITE, 0.1 * ae);
                                 c.text(bx, by, si(22), si(22), g, &f.small_icon, WHITE, ae * 0.8, Align::Center);
                                 hits.insert(0, (RECT { left: bx, top: by, right: bx + si(22), bottom: by + si(22) }, Hit::Tool(a2)));
                             }
@@ -2590,7 +2594,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let bx2 = mr - addw;
                 let bx1 = bx2 - si(6) - canw;
                 scroll_text(&mut c, ml, mt - si(4), bx1 - ml - si(10), bh, &text, &f.title, WHITE, ae, e.dpi);
-                c.fill_rrect(bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.09 * ae);
+                c.surface(bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.09 * ae);
                 c.text(bx1, mt - si(4), canw, bh, "Vazgeç", &f.sub, WHITE, ae * 0.75, Align::Center);
                 hits.push((RECT { left: bx1, top: mt - si(4), right: bx1 + canw, bottom: mt - si(4) + bh }, Hit::TodoPick(10)));
                 c.fill_rrect(bx2 as f32, (mt - si(4)) as f32, addw as f32, bh as f32, bh as f32 / 2.0, green, 0.9 * ae);
@@ -2613,7 +2617,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 // a ‹ value › stepper; returns its right edge
                 let stepper = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, val: &str, vw: i32, on: bool, dec: u8, inc: u8| -> i32 {
                     let aw = si(24);
-                    c.fill_rrect(x as f32, y as f32, (aw * 2 + vw) as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.08 * ae);
+                    c.surface(x as f32, y as f32, (aw * 2 + vw) as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.08 * ae);
                     c.text(x, y, aw, bh, "\u{E76B}", &f.small_icon, WHITE, ae * 0.7, Align::Center);
                     c.text(x + aw, y, vw, bh, val, &f.title, if on { green } else { WHITE }, ae * if on { 1.0 } else { 0.45 }, Align::Center);
                     c.text(x + aw + vw, y, aw, bh, "\u{E76C}", &f.small_icon, WHITE, ae * 0.7, Align::Center);
@@ -2701,7 +2705,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         hits.push((RECT { left: mr - xw, top: y, right: mr, bottom: y + h }, Hit::TodoDel(i)));
                     }
                 }
-                c.fill_rrect(ml as f32, ay as f32, mw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
+                c.surface(ml as f32, ay as f32, mw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
                 c.text(ml + si(14), ay, si(20), ah, "\u{E710}", &f.icon, 0x9AD0A0, ae, Align::Left);
                 c.text(ml + si(40), ay, mw - si(60), ah, "Yapılacak ekle…", &f.sub, WHITE, ae * 0.5, Align::Left);
                 let r = RECT { left: ml, top: ay, right: mr, bottom: ay + ah };
@@ -2729,7 +2733,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         hits.push((RECT { left: mr - si(28), top: y, right: mr, bottom: y + rh - si(4) }, Hit::NoteDel(i)));
                     }
                 }
-                c.fill_rrect(ml as f32, ay as f32, mw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
+                c.surface(ml as f32, ay as f32, mw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.09 * ae);
                 c.text(ml + si(14), ay, si(20), ah, "\u{E70B}", &f.icon, 0xF7B08C, ae, Align::Left);
                 c.text(ml + si(40), ay, mw - si(60), ah, "Not ekle…", &f.sub, WHITE, ae * 0.5, Align::Left);
                 let r = RECT { left: ml, top: ay, right: mr, bottom: ay + ah };
@@ -3403,7 +3407,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     let mw = mr - ml;
     let hh = si(24);
     let back = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>| {
-        c.fill_rrect(ml as f32, mt as f32, hh as f32, hh as f32, sf(12.0), WHITE, 0.1 * ae);
+        c.surface(ml as f32, mt as f32, hh as f32, hh as f32, sf(12.0), WHITE, 0.1 * ae);
         c.text(ml, mt, hh, hh, "\u{E72B}", &f.small_icon, WHITE, ae * 0.9, Align::Center);
         hits.push((RECT { left: ml, top: mt, right: ml + hh, bottom: mt + hh }, Hit::FbBack));
     };
@@ -3413,7 +3417,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     let red = 0xFF6B6B;
     let crest = |c: &mut Canvas, id: &str, x: i32, y: i32, s: f32| match crate::football::logo(id) {
         Some(lg) => c.image(&lg, x as f32, y as f32, s, 0.0, ae),
-        None => c.fill_rrect(x as f32 + s * 0.15, y as f32 + s * 0.15, s * 0.7, s * 0.7, s * 0.35, WHITE, 0.15 * ae),
+        None => c.surface(x as f32 + s * 0.15, y as f32 + s * 0.15, s * 0.7, s * 0.7, s * 0.35, WHITE, 0.15 * ae),
     };
     let (page, sub) = UI.with(|u| (u.borrow().fb_nav.last().cloned(), u.borrow().fb_sub));
     if let Some(FbPage::Team(tid, tname)) = page {
@@ -3449,7 +3453,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
                 // competition tag
                 let cx = x + si(42);
                 let tw = c.measure(&g.comp, &f.small) + si(8);
-                c.fill_rrect(cx as f32, (y + si(4)) as f32, tw as f32, (rh - si(11)) as f32, sf(4.0), WHITE, 0.1 * ae);
+                c.surface(cx as f32, (y + si(4)) as f32, tw as f32, (rh - si(11)) as f32, sf(4.0), WHITE, 0.1 * ae);
                 c.text(cx, y, tw, rh - si(3), &g.comp, &f.small, WHITE, ae * 0.75, Align::Center);
                 let ox = cx + tw + si(6);
                 crest(c, &g.opp_id, ox, y + si(3), sf(15.0));
@@ -3523,7 +3527,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
         let (px0, py0, pw, ph) = (ml, top, mw, mb - top + si(6));
         c.fill_rrect(px0 as f32, py0 as f32, pw as f32, ph as f32, sf(8.0), 0x2F6B3F, 0.35 * ae);
         c.stroke_rrect(px0 as f32, py0 as f32, pw as f32, ph as f32, sf(8.0), 1.0, WHITE, 0.15 * ae);
-        c.fill_rrect((px0 + pw / 2) as f32, py0 as f32, 1.0, ph as f32, 0.0, WHITE, 0.15 * ae);
+        c.surface((px0 + pw / 2) as f32, py0 as f32, 1.0, ph as f32, 0.0, WHITE, 0.15 * ae);
         c.stroke_rrect((px0 + pw / 2 - si(18)) as f32, (py0 + ph / 2 - si(18)) as f32, sf(36.0), sf(36.0), sf(18.0), 1.0, WHITE, 0.15 * ae);
         for (lu, home) in [(hl_, true), (al_, false)] {
             let col = if home { orange } else { blue };
@@ -3602,7 +3606,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
         let bold = if e.kind.goal() { &f.label } else { &f.small };
         c.text(ix + si(18), y, half - si(52), rh, &who, bold, WHITE, ae * 0.9, Align::Left);
     }
-    c.fill_rrect((sx - si(8)) as f32, top as f32, sf(1.0), (mb - top) as f32, 0.0, WHITE, 0.08 * ae);
+    c.surface((sx - si(8)) as f32, top as f32, sf(1.0), (mb - top) as f32, 0.0, WHITE, 0.08 * ae);
     if d.stats.is_empty() {
         c.text(sx, top, sw2, rh, "İstatistik yok", &f.sub, WHITE, ae * 0.45, Align::Left);
     }
@@ -3614,7 +3618,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
         c.text(mr - si(36), y, si(36), si(15), &s.away, &f.label, WHITE, ae, Align::Right);
         let by = y + si(16);
         let hw = (sw2 as f32 * s.frac).round();
-        c.fill_rrect(sx as f32, by as f32, sw2 as f32, sf(3.0), sf(1.5), WHITE, 0.15 * ae);
+        c.surface(sx as f32, by as f32, sw2 as f32, sf(3.0), sf(1.5), WHITE, 0.15 * ae);
         c.fill_rrect(sx as f32, by as f32, hw, sf(3.0), sf(1.5), if s.frac >= 0.5 { orange } else { 0xC9C9C9 }, ae);
     }
 }
@@ -4050,7 +4054,9 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
     card(c, x, y, half, h, sf(10.0), ae);
     let ix = x + si(12);
     let iw = half - si(24);
-    c.text(ix, y + si(8), iw, si(16), "5 SAATLİK SINIR", &f.label, WHITE, ae * 0.45, Align::Left);
+    // without Claude's own report these are estimates from the logs
+    let est = if u.exact { "" } else { " · TAHMİNİ" };
+    c.text(ix, y + si(8), iw, si(16), &format!("5 SAATLİK SINIR{est}"), &f.label, WHITE, ae * 0.45, Align::Left);
     match u.window_start {
         Some(st) => {
             let now = crate::usage::now_unix();
@@ -4058,7 +4064,7 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
             c.text(ix, y + si(26), iw, si(26), &format!("%{:.0}", u.window_pct * 100.0), &f.big_num, limit_color(u.window_pct), ae, Align::Left);
             c.text(ix, y + si(54), iw, si(16), &format!("{} token · {} mesaj", crate::usage::short(u.window_tokens), u.window_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
             let by = y + h - si(30);
-            c.fill_rrect(ix as f32, by as f32, iw as f32, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
+            c.surface(ix as f32, by as f32, iw as f32, sf(5.0), sf(2.5), WHITE, 0.14 * ae);
             c.fill_rrect(ix as f32, by as f32, iw as f32 * u.window_pct, sf(5.0), sf(2.5), limit_color(u.window_pct), ae);
             let at = clock_at(st + 5 * 3600);
             c.text(ix, by + si(8), iw, si(16), &format!("{at}'de yenilenir · {} sa {} dk", left / 3600, left % 3600 / 60), &f.small, WHITE, ae * 0.6, Align::Left);
@@ -4073,7 +4079,7 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
     card(c, rx, y, half, h, sf(10.0), ae);
     let jx = rx + si(12);
     let jw = half - si(24);
-    c.text(jx, y + si(8), jw, si(16), "HAFTALIK SINIR", &f.label, WHITE, ae * 0.45, Align::Left);
+    c.text(jx, y + si(8), jw, si(16), &format!("HAFTALIK SINIR{est}"), &f.label, WHITE, ae * 0.45, Align::Left);
     c.text(jx, y + si(26), jw, si(26), &format!("%{:.0}", u.week_pct * 100.0), &f.big_num, limit_color(u.week_pct), ae, Align::Left);
     c.text(jx + si(64), y + si(26), jw - si(64), si(26), &format!("{} yenilenir", week_at(u.week_reset)), &f.small, WHITE, ae * 0.55, Align::Right);
     c.text(jx, y + si(54), jw, si(16), &format!("7 günde {} token · {} mesaj", crate::usage::short(u.week_tokens), u.week_msgs), &f.small, WHITE, ae * 0.55, Align::Left);
@@ -4137,7 +4143,7 @@ fn draw_limits(c: &mut Canvas, x: i32, y: i32, w: i32, f: &Fonts, ae: f32, dpi: 
         let bx = x + lw;
         let bw = w - lw - pw - tw - si(8);
         let by = ry + rh / 2 - si(2);
-        c.fill_rrect(bx as f32, by as f32, bw as f32, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
+        c.surface(bx as f32, by as f32, bw as f32, sf(4.0), sf(2.0), WHITE, 0.14 * ae);
         c.fill_rrect(bx as f32, by as f32, (bw as f32 * p).max(sf(4.0)), sf(4.0), sf(2.0), limit_color(*p), ae);
         c.text(bx + bw + si(4), ry, pw, rh, &format!("%{:.0}", p * 100.0), &f.label, WHITE, ae * 0.9, Align::Right);
         c.text(x + w - tw, ry, tw, rh, at, &f.small, WHITE, ae * 0.45, Align::Right);
@@ -4790,6 +4796,10 @@ pub fn apply_settings() {
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         state::WM_APP_UPDATE => {
+            if wp.0 == 1 {
+                // Claude Code's status line reported its limits
+                crate::usage::refresh_limits();
+            }
             let pv = PREVIEW_FB.lock().unwrap().take();
             if let Some(pg) = pv {
                 let sub = UI.with(|u| u.borrow().fb_sub);

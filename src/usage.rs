@@ -43,6 +43,8 @@ pub struct Usage {
     pub week_pct: f32,
     /// when the weekly limit renews (unix seconds)
     pub week_reset: i64,
+    /// the percentages are Claude's own (from its status line), not estimates
+    pub exact: bool,
 }
 
 pub static USAGE: Mutex<Usage> = Mutex::new(Usage {
@@ -56,6 +58,7 @@ pub static USAGE: Mutex<Usage> = Mutex::new(Usage {
     window_pct: 0.0,
     week_pct: 0.0,
     week_reset: 0,
+    exact: false,
 });
 
 pub fn now_unix() -> i64 {
@@ -211,13 +214,55 @@ pub fn spawn() {
             if !state::paused() {
                 let cutoff = SystemTime::now() - Duration::from_secs(KEEP as u64);
                 s.walk(&dir, cutoff);
-                let u = s.summary();
+                let mut u = s.summary();
+                apply_limits(&mut u);
                 *USAGE.lock().unwrap() = u;
                 state::post(state::WM_APP_UPDATE);
             }
             std::thread::sleep(Duration::from_secs(60));
         }
     });
+}
+
+/// Where `tepe.exe statusline` keeps the limits Claude Code reports.
+pub fn limits_path() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Tepe").join("limitler.json"))
+}
+
+/// Puts Claude's own limits (when it has reported them lately) over the
+/// estimates.
+fn apply_limits(u: &mut Usage) {
+    let Some(text) = limits_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
+    let now = now_unix();
+    let num = |k: &str| v[k].as_f64();
+    let int = |k: &str| v[k].as_i64().or_else(|| v[k].as_f64().map(|f| f as i64));
+    if let (Some(p), Some(r)) = (num("five"), int("five_reset")) {
+        if r > now {
+            u.window_pct = (p / 100.0).clamp(0.0, 1.0) as f32;
+            u.window_start = Some(r - WINDOW);
+            u.exact = true;
+        } else {
+            // that window is over: a new one starts with the next message
+            u.window_pct = 0.0;
+            u.window_start = None;
+        }
+    }
+    if let (Some(p), Some(r)) = (num("week"), int("week_reset")) {
+        if r > now {
+            u.week_pct = (p / 100.0).clamp(0.0, 1.0) as f32;
+            u.week_reset = r;
+            u.exact = true;
+        }
+    }
+}
+
+/// Re-reads the limits right after Claude Code reported new ones.
+pub fn refresh_limits() {
+    let mut u = USAGE.lock().unwrap();
+    if u.ready {
+        apply_limits(&mut u);
+    }
 }
 
 /// 1234567 → "1,2M", 85300 → "85K"

@@ -454,6 +454,18 @@ impl Canvas {
         }
     }
 
+    /// A solid button (the white play button, a colored one): on glass it is
+    /// glass too, filled with its color most of the way, so it still reads.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solid(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, a: f32) {
+        if self.glass.is_none() || w < 6.0 || h < 6.0 {
+            self.fill_rrect(x, y, w, h, r, c, a);
+            return;
+        }
+        self.surface(x, y, w, h, r, c, a);
+        self.fill_rrect(x, y, w, h, r, c, 0.62 * a);
+    }
+
     /// Like `surface` for the cards that fade from one color to another.
     #[allow(clippy::too_many_arguments)]
     pub fn surface_grad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
