@@ -3053,7 +3053,7 @@ fn poll_cursor() {
                 return false;
             }
             let since = *u.leave_at.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(150) {
+            if since.elapsed() >= Duration::from_millis(80) {
                 u.leave_at = None;
                 return true;
             }
@@ -3148,7 +3148,7 @@ fn poll_cursor() {
         }
         Some(*u.dwell.get_or_insert_with(Instant::now))
     });
-    if dwell.is_some_and(|d| d.elapsed() >= Duration::from_millis(200)) {
+    if dwell.is_some_and(|d| d.elapsed() >= Duration::from_millis(90)) {
         // the mouse button held down while arriving: something is being dragged in
         let dragging = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) } < 0;
         UI.with(|u| {
@@ -3317,7 +3317,7 @@ fn check_game() {
             let _ = ShowWindow(state::island(), SW_HIDE);
         } else {
             SetTimer(Some(h), T_BLINK, 3700, None);
-            SetTimer(Some(h), T_POLL, 100, None);
+            SetTimer(Some(h), T_POLL, 30, None);
             render();
         }
     }
@@ -4199,7 +4199,7 @@ fn on_leave(h: HWND) {
 }
 
 /// How long opening (or closing) takes, start to end.
-const ANIM_SECS: f32 = 0.24;
+const ANIM_SECS: f32 = 0.17;
 
 /// While the island moves, Windows' timers tick every millisecond or so
 /// instead of every 15.6 ms, so the frames come evenly.
@@ -5129,6 +5129,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // a new copy of the screen; while the island moves its next frame
         // picks it up anyway
         state::WM_APP_GLASS => {
+            crate::glass::glass_handled();
             if !UI.with(|u| u.borrow().anim_last.is_some()) {
                 render_island_frame();
             }
@@ -5524,7 +5525,7 @@ pub fn run() {
         }
         SetTimer(Some(h), T_LAYOUT, 2000, None);
         SetTimer(Some(h), T_BLINK, 3700, None);
-        SetTimer(Some(h), T_POLL, 100, None);
+        SetTimer(Some(h), T_POLL, 30, None);
         let _hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
         check_game();
         render();

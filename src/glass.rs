@@ -77,11 +77,20 @@ impl Backdrop {
 }
 
 static SHOT: Mutex<Option<Arc<Backdrop>>> = Mutex::new(None);
+/// last accepted (x, y, w, h, px), to skip frames that barely changed
+static PREV: Mutex<Option<(i32, i32, i32, i32, Vec<u32>)>> = Mutex::new(None);
 static AREA: Mutex<RECT> = Mutex::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
 static HWND_ISL: AtomicIsize = AtomicIsize::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static KICK: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// true while a WM_APP_GLASS post is still waiting on the UI queue
+pub static GLASS_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn glass_handled() {
+    GLASS_PENDING.store(false, Ordering::Relaxed);
+}
+
 /// open islands follow what is behind them more closely
 static OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -143,12 +152,12 @@ pub fn want(h: HWND, on: bool, area: RECT) {
 fn run() {
     let mut last = Instant::now() - Duration::from_secs(10);
     loop {
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(8));
         if !ON.load(Ordering::Relaxed) || !WORKS.load(Ordering::Relaxed) || MOVING.load(Ordering::Relaxed) {
             continue;
         }
         let kick = KICK.swap(false, Ordering::Relaxed);
-        let every = if OPEN.load(Ordering::Relaxed) { 450 } else { 1500 };
+        let every = if OPEN.load(Ordering::Relaxed) { 33 } else { 66 };
         if !kick && last.elapsed() < Duration::from_millis(every) {
             continue;
         }
@@ -156,12 +165,35 @@ fn run() {
         let h = HWND(HWND_ISL.load(Ordering::Relaxed) as *mut _);
         let area = *AREA.lock().unwrap();
         if let Some(b) = capture(h, area) {
+            // skip veiled work and reposting when what is behind barely changed
+            {
+                let mut prev = PREV.lock().unwrap();
+                if !kick {
+                    if let Some((px, py, pw, ph, old)) = prev.as_ref() {
+                        if (*px, *py, *pw, *ph) == (b.x, b.y, b.w, b.h) && old.len() == b.px.len() {
+                            let (mut diff, mut n) = (0u64, 0u64);
+                            for (&a, &c) in old.iter().zip(&b.px).step_by(4) {
+                                diff += ((a >> 16) & 255).abs_diff((c >> 16) & 255) as u64
+                                    + ((a >> 8) & 255).abs_diff((c >> 8) & 255) as u64
+                                    + (a & 255).abs_diff(c & 255) as u64;
+                                n += 3;
+                            }
+                            if n > 0 && (diff as f32 / n as f32) < 0.6 {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                *prev = Some((b.x, b.y, b.w, b.h, b.px.clone()));
+            }
             // the island's frames only copy these: made here, not on its thread
             let veil = body_veil(b.light);
             b.veiled(veil);
             b.veiled(veil * 0.5);
             *SHOT.lock().unwrap() = Some(Arc::new(b));
-            crate::state::post(crate::state::WM_APP_GLASS);
+            if !GLASS_PENDING.swap(true, Ordering::Relaxed) {
+                crate::state::post(crate::state::WM_APP_GLASS);
+            }
         }
     }
 }
