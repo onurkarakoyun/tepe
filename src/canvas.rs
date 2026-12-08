@@ -65,6 +65,8 @@ pub struct Canvas {
     pub glass: Option<Glass>,
     /// how see-through the whole window is when shown, 0..1
     pub opacity: f32,
+    /// the island is moving: glass may take shortcuts nobody would see
+    pub fast: bool,
 }
 
 /// What glass surfaces show through: the blurred screen under the island
@@ -187,7 +189,42 @@ impl Canvas {
             let mold = SelectObject(mdc, mbmp.into());
             SetBkMode(mdc, TRANSPARENT);
             SetTextColor(mdc, COLORREF(0xFFFFFF));
-            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _, glass: None, opacity: 1.0 })
+            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _, glass: None, opacity: 1.0, fast: false })
+        }
+    }
+
+    /// A copy of what is drawn so far (premultiplied BGRA, row by row).
+    pub fn snapshot(&mut self) -> Vec<u32> {
+        self.px().to_vec()
+    }
+
+    /// Lays `layer` (a `snapshot` of a canvas `lw` wide and as tall as this
+    /// one, or taller) over this canvas at `a`, shifted `dx` px to the right.
+    pub fn blend(&mut self, layer: &[u32], lw: i32, dx: i32, a: f32) {
+        if a <= 0.002 {
+            return;
+        }
+        let a8 = (a.min(1.0) * 255.0 + 0.5) as u32;
+        let (w, h) = (self.w, self.h);
+        let lh = layer.len() as i32 / lw.max(1);
+        let px = self.px();
+        for y in 0..h.min(lh) {
+            for x in 0..w {
+                let lx = x - dx;
+                if lx < 0 || lx >= lw {
+                    continue;
+                }
+                let s = layer[(y * lw + lx) as usize];
+                let sa = s >> 24;
+                if sa == 0 {
+                    continue;
+                }
+                let d = &mut px[(y * w + x) as usize];
+                let inv = 255 - (sa * a8 + 127) / 255;
+                let dv = *d;
+                let ch = |sh: u32| ((((s >> sh) & 255) * a8 + 127) / 255 + (((dv >> sh) & 255) * inv + 127) / 255).min(255);
+                *d = (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0);
+            }
         }
     }
 
@@ -227,6 +264,10 @@ impl Canvas {
     }
 
     pub fn fill_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -235,6 +276,10 @@ impl Canvas {
 
     /// Diagonal gradient from `c1` (top-left) to `c2` (bottom-right).
     pub fn fill_rrect_grad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
             let t = (((qx as f32 - x) / w + (qy as f32 - y) / h) / 2.0).clamp(0.0, 1.0);
             over(p, lerp_color(c1, c2, t), a * (0.5 - d).clamp(0.0, 1.0));
@@ -243,6 +288,10 @@ impl Canvas {
 
     /// Top-to-bottom gradient, the same color across each row.
     pub fn fill_rrect_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.each(x, y, w, h, r, 1.0, |p, d, _, qy| {
             let t = ((qy as f32 - y) / h).clamp(0.0, 1.0);
             over(p, lerp_color(c1, c2, t), a * (0.5 - d).clamp(0.0, 1.0));
@@ -250,6 +299,10 @@ impl Canvas {
     }
 
     pub fn stroke_rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.each(x, y, w, h, r, 1.0, |p, d, _, _| {
             let cov = (0.5 - d).clamp(0.0, 1.0) - (0.5 - (d + t)).clamp(0.0, 1.0);
             over(p, c, a * cov);
@@ -257,11 +310,19 @@ impl Canvas {
     }
 
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.glow(x, y, w, h, r, blur, 0, a);
     }
 
     /// Soft halo of color `c` that fades out over `blur` pixels.
     pub fn glow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.each(x, y, w, h, r, blur, |p, d, _, _| {
             let k = if d <= 0.0 { 1.0 } else { (1.0 - d / blur).max(0.0).powi(2) };
             over(p, c, a * k);
@@ -270,6 +331,10 @@ impl Canvas {
 
     /// Square image `img` scaled into an `s`×`s` rounded square at (x, y).
     pub fn image(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.image_fade(img, x, y, s, r, a, [0.0; 4]);
     }
 
@@ -278,6 +343,10 @@ impl Canvas {
     /// bottom edge the fade reaches, as a fraction of its size.
     #[allow(clippy::too_many_arguments)]
     pub fn image_fade(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32, e: [f32; 4]) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let n = img.n;
         let nf = n as f32;
         let scale = nf / s;
@@ -335,6 +404,10 @@ impl Canvas {
     /// streaks on the bevel. `veil` darkens the flat middle for the text.
     #[allow(clippy::too_many_arguments)]
     pub fn liquid_glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, bd: &crate::glass::Backdrop, ox: i32, oy: i32, bevel: f32, thick: f32, veil: f32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
         let s = bd.s as f32;
@@ -361,6 +434,7 @@ impl Canvas {
         let h2 = norm([l2[0], l2[1], l2[2] + 1.0]);
         // 1/n for red, green, blue: blue bends most
         const ETA: [f32; 3] = [1.0 / 1.44, 1.0 / 1.50, 1.0 / 1.57];
+        let self_fast = self.fast;
         let flat = bd.veiled(veil);
         let fw = bd.w * bd.s;
         let fh = bd.h * bd.s;
@@ -397,6 +471,27 @@ impl Canvas {
             let mut col = [0f32; 3];
             if slope < 1e-3 {
                 col = [chan(fx + ox as f32, fy + oy as f32, 16), chan(fx + ox as f32, fy + oy as f32, 8), chan(fx + ox as f32, fy + oy as f32, 0)];
+            } else if self_fast {
+                // while it moves: one ray for all three colors (no fringes),
+                // a third of the work; nobody sees fringes on a moving rim
+                let eta = ETA[1];
+                let cosi = n[2];
+                let kk = 1.0 - eta * eta * (1.0 - cosi * cosi);
+                let m = eta * cosi - kk.max(0.0).sqrt();
+                let tv = [m * n[0], m * n[1], -eta + m * n[2]];
+                let off = thick / (-tv[2]).max(0.2);
+                let (sx, sy) = (fx + tv[0] * off + ox as f32, fy + tv[1] * off + oy as f32);
+                let u = ((sx - bd.x as f32) / s - 0.5).clamp(0.0, bw - 1.0);
+                let v = ((sy - bd.y as f32) / s - 0.5).clamp(0.0, bh - 1.0);
+                let (iu, iv) = (u as i32, v as i32);
+                let (iu1, iv1) = ((iu + 1).min(bd.w - 1), (iv + 1).min(bd.h - 1));
+                let (fu, fv) = (u - iu as f32, v - iv as f32);
+                let g = |i: i32, j: i32| bd.px[(j * bd.w + i) as usize];
+                let (a00, a10, a01, a11) = (g(iu, iv), g(iu1, iv), g(iu, iv1), g(iu1, iv1));
+                for (k, sh) in [16u32, 8, 0].iter().enumerate() {
+                    let c = |q: u32| ((q >> sh) & 255) as f32;
+                    col[k] = (c(a00) * (1.0 - fu) + c(a10) * fu) * (1.0 - fv) + (c(a01) * (1.0 - fu) + c(a11) * fu) * fv;
+                }
             } else {
                 for (k, sh) in [16u32, 8, 0].iter().enumerate() {
                     // Snell: the eye's ray (0,0,-1) through a surface with normal n
@@ -412,8 +507,10 @@ impl Canvas {
             // the middle is veiled for the text; the bevel stays clear
             let v = veil * t * t.sqrt();
             let dot = |a: [f32; 3], b: [f32; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).max(0.0);
-            let spec = dot(n, h1).powf(60.0) * 1.2 + dot(n, h2).powf(50.0) * 0.6;
-            let fres = (1.0 - n[2]).powf(1.5) * 0.5;
+            // whole powers and a square root: much cheaper than powf per pixel
+            let spec = dot(n, h1).powi(60) * 1.2 + dot(n, h2).powi(50) * 0.6;
+            let nz = (1.0 - n[2]).max(0.0);
+            let fres = nz * nz.sqrt() * 0.5;
             let lift = (spec + fres) * 255.0;
             let px = |c: f32| ((c * (1.0 - v) + lift).clamp(0.0, 255.0)) as u32;
             over(p, (px(col[0]) << 16) | (px(col[1]) << 8) | px(col[2]), cov);
@@ -425,6 +522,10 @@ impl Canvas {
     /// under the island at its rim, tinted by `c` when that is a color.
     #[allow(clippy::too_many_arguments)]
     pub fn surface(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let Some(g) = self.glass.clone() else {
             self.fill_rrect(x, y, w, h, r, c, a);
             return;
@@ -449,6 +550,10 @@ impl Canvas {
     /// glass too, filled with its color most of the way, so it still reads.
     #[allow(clippy::too_many_arguments)]
     pub fn solid(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         if self.glass.is_none() || w < 6.0 || h < 6.0 {
             self.fill_rrect(x, y, w, h, r, c, a);
             return;
@@ -487,6 +592,10 @@ impl Canvas {
     /// Like `surface` for the cards that fade from one color to another.
     #[allow(clippy::too_many_arguments)]
     pub fn surface_grad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         if self.glass.is_none() {
             self.fill_rrect_grad(x, y, w, h, r, c1, c2, a);
             return;
@@ -497,6 +606,10 @@ impl Canvas {
 
     /// Thick line with round ends from (x1, y1) to (x2, y2).
     pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, w: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let r = w / 2.0;
         let (x0, y0, xe, ye) = self.bounds(x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs(), r + 1.0);
         let (dx, dy) = (x2 - x1, y2 - y1);
@@ -517,6 +630,10 @@ impl Canvas {
 
     /// A soft round light: color `c` at the center fading out to nothing at `r`.
     pub fn radial(&mut self, cx: f32, cy: f32, r: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let (x0, y0, x1, y1) = self.bounds(cx - r, cy - r, r * 2.0, r * 2.0, 0.0);
         let cw = self.w;
         let px = self.px();
@@ -535,6 +652,10 @@ impl Canvas {
     /// turns (0 at the top, clockwise; 0..1 is the whole circle).
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&mut self, cx: f32, cy: f32, r: f32, w: f32, from: f32, to: f32, c: u32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         if to <= from {
             return;
         }
@@ -565,6 +686,9 @@ impl Canvas {
     /// to `a1` on the right: used to fade pictures into the background.
     #[allow(clippy::too_many_arguments)]
     pub fn fade_h(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32, a0: f32, a1: f32) {
+        if a0 <= 0.0 && a1 <= 0.0 {
+            return;
+        }
         let (x0, y0, x1, y1) = self.bounds(x, y, w, h, 0.0);
         let cw = self.w;
         let px = self.px();
@@ -579,6 +703,9 @@ impl Canvas {
     /// Like `fade_h`, top to bottom.
     #[allow(clippy::too_many_arguments)]
     pub fn fade_v(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32, a0: f32, a1: f32) {
+        if a0 <= 0.0 && a1 <= 0.0 {
+            return;
+        }
         let (x0, y0, x1, y1) = self.bounds(x, y, w, h, 0.0);
         let cw = self.w;
         let px = self.px();
@@ -594,12 +721,20 @@ impl Canvas {
     /// (the middle of it is kept), with `a` alpha.
     #[allow(clippy::too_many_arguments)]
     pub fn image_cover(&mut self, img: &Cover, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         self.image_cover_soft(img, x, y, w, h, r, a, 0.0);
     }
 
     /// Like `image_cover`, fading out over `soft` px at every edge.
     #[allow(clippy::too_many_arguments)]
     pub fn image_cover_soft(&mut self, img: &Cover, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32, soft: f32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let n = img.n;
         let nf = n as f32;
         let s = w.max(h);
@@ -665,6 +800,10 @@ impl Canvas {
     #[allow(clippy::too_many_arguments)]
     #[allow(dead_code)]
     pub fn text_wrap(&mut self, x: i32, y: i32, w: i32, h: i32, scroll: i32, s: &str, f: &Font, c: u32, a: f32, fade: i32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let (x0, y0) = (x.max(0), y.max(0));
         let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
         if x1 <= x0 || y1 <= y0 || a <= 0.0 || s.is_empty() {
@@ -723,6 +862,10 @@ impl Canvas {
 
     /// Single-line text, vertically centered in the box, ellipsized if too long.
     pub fn text(&mut self, x: i32, y: i32, w: i32, h: i32, s: &str, f: &Font, c: u32, a: f32, align: Align) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let (x0, y0) = (x.max(0), y.max(0));
         let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
         if x1 <= x0 || y1 <= y0 || a <= 0.0 || s.is_empty() {
@@ -761,6 +904,10 @@ impl Canvas {
     /// Text placed at `tx` (may start left of the box), visible only inside the
     /// box, with soft `fade`-wide edges. Used for scrolling titles.
     pub fn text_clip(&mut self, x: i32, y: i32, w: i32, h: i32, tx: i32, tw: i32, s: &str, f: &Font, c: u32, a: f32, fade: i32) {
+        // nothing to see: skip the pixels
+        if a <= 0.0 {
+            return;
+        }
         let (x0, y0) = (x.max(0), y.max(0));
         let (x1, y1) = ((x + w).min(self.w), (y + h).min(self.h));
         if x1 <= x0 || y1 <= y0 || a <= 0.0 || s.is_empty() {

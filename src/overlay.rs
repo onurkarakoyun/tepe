@@ -1232,6 +1232,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         None => si(104),
     };
     // ---- a goal: the notch widens for a few seconds with a bouncing ball, then the score
+    let goal_crest = si(34);
     let goal = crate::football::GOAL_FX.lock().unwrap().clone().filter(|g| g.at.elapsed().as_secs_f32() < crate::football::GOAL_FX_SECS);
     let (gk, gcw) = match &goal {
         Some(g) => {
@@ -1240,16 +1241,18 @@ fn render_island(h: HWND, e: &Env) -> bool {
             let k = k * k * (3.0 - 2.0 * k);
             let m = Canvas::new(1, 1);
             let wd = |s: &str, fnt: &Font| m.as_ref().map_or(0, |m| m.measure(s, fnt));
-            let (hf, af) = if g.home_scored { (&f.title_big, &f.sub) } else { (&f.sub, &f.title_big) };
-            let line = wd(&g.home, hf) + wd(&format!("{} - {}", g.hs, g.aws), &f.title_big) + wd(&g.away, af) + si(24);
-            (k, si(16) + si(22) + si(10) + line.max(wd("GOOOL!", &f.lyric)) + si(18))
+            let (hf, af) = if g.home_scored { (&f.hero, &f.big_num) } else { (&f.big_num, &f.hero) };
+            let line = goal_crest * 2 + si(20) + wd(&g.home, hf) + wd(&format!("{} - {}", g.hs, g.aws), &f.mid) + wd(&g.away, af) + si(32);
+            (k, si(18) + si(34) + si(14) + line.max(wd("GOOOL!", &f.mid)) + si(22))
         }
         None => (0.0, 0),
     };
     let cw = if gk > 0.0 { lerp(cw as f32, gcw.max(cw) as f32, gk) as i32 } else { cw };
+    // and grows taller, room for the crests and a big score
+    let ch = if gk > 0.0 { lerp(ch as f32, si(60) as f32, gk) as i32 } else { ch };
     if goal.is_some() {
         unsafe {
-            SetTimer(Some(state::overlay()), T_GOAL, 33, None);
+            SetTimer(Some(state::overlay()), T_GOAL, 16, None);
         }
     }
 
@@ -1259,6 +1262,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let eh = si(236);
     let raw_t = UI.with(|u| u.borrow().t);
     let t = if e.set.expand { ease(raw_t) } else { 0.0 };
+    // drawing the open island ahead of a move (see prebuild_content)
+    let pre = PREBUILD.with(|p| p.get());
+    let t = if pre { 1.0 } else { t };
 
     let pw = lerp(cw as f32, ew as f32, t);
     let ph = lerp(ch as f32, eh as f32, t);
@@ -1267,6 +1273,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let ww = pw.ceil() as i32 + side * 2;
     let wh = ph.ceil() as i32 + si(26);
     let Some(mut c) = Canvas::new(ww, wh) else { return false };
+    c.fast = UI.with(|u| u.borrow().anim_last.is_some()) && IN_ANIM.with(|f| f.get());
     let px = side as f32;
     let pxi = side;
     let pwi = pw as i32;
@@ -1310,11 +1317,17 @@ fn render_island(h: HWND, e: &Env) -> bool {
         // that bends it at the rim; the flat middle is veiled so white text
         // reads on any wall, darker the lighter the wall. Cards and buttons
         // inside become glass too (Canvas::surface).
-        crate::glass::set_open(t > 0.0);
+        // while it moves the copy of the screen is left alone (taking one
+        // makes Windows redraw the island and costs a frame); fully open it
+        // follows what is behind more closely
+        if !pre {
+            crate::glass::set_moving(t > 0.0 && t < 1.0);
+            crate::glass::set_open(t >= 1.0);
+        }
         match crate::glass::current() {
             Some(b) => {
                 // the same veil all the way open, so its full-size copy is made once
-                let veil = (0.30 + 0.45 * b.light).min(0.85);
+                let veil = crate::glass::body_veil(b.light);
                 let bevel = lerp(sf(9.0), sf(22.0), t).min(ph * 0.45);
                 c.liquid_glass(px, -pr, pw, ph + pr, pr, &b, gox, goy, bevel, sf(30.0), veil, 1.0);
                 c.glass = Some(crate::canvas::Glass { bd: b, ox: gox, oy: goy, veil, unit: sf(1.0) });
@@ -1340,37 +1353,47 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let (ac, ag) = (ac * (1.0 - gk), ac * gk);
     if let (Some(g), true) = (&goal, ag > 0.0) {
         let el = g.at.elapsed().as_secs_f32();
-        let x0 = cx_c + si(16);
-        let bs = si(22);
+        let x0 = cx_c + si(18);
+        let bs = si(34);
         // the ball bounces in, then keeps a small hop
-        let amp = if el < 1.4 { sf(7.0) } else { sf(2.5) };
+        let amp = if el < 1.4 { sf(9.0) } else { sf(3.0) };
         let hop = ((el * 7.0).sin()).abs() * amp;
-        let squash = if hop < sf(0.8) { sf(2.0) } else { 0.0 };
+        let squash = if hop < sf(0.8) { sf(3.0) } else { 0.0 };
         let by = (ch - bs) as f32 / 2.0 + sf(3.0) - hop;
-        c.text(x0 - squash as i32 / 2, by as i32, bs + squash as i32, bs, "\u{26BD}", &f.sym, WHITE, ag, Align::Center);
+        c.text(x0 - squash as i32 / 2, by as i32, bs + squash as i32, bs, "\u{26BD}", &f.sym_big, WHITE, ag, Align::Center);
         // its shadow on the floor of the notch
-        let sw = sf(12.0) - hop;
-        c.fill_rrect(x0 as f32 + (bs as f32 - sw) / 2.0, (ch - si(5)) as f32, sw, sf(2.0), sf(1.0), 0x5BD68A, 0.35 * ag);
-        let tx = x0 + bs + si(10);
+        let sw = sf(18.0) - hop;
+        c.fill_rrect(x0 as f32 + (bs as f32 - sw) / 2.0, (ch - si(7)) as f32, sw, sf(2.5), sf(1.2), 0x5BD68A, 0.35 * ag);
+        let tx = x0 + bs + si(14);
         let intro = (1.0 - (el - 1.3) / 0.3).clamp(0.0, 1.0);
         if intro > 0.0 {
             let pop = 1.0 - (1.0 - (el / 0.4).min(1.0)).powi(2);
-            c.text(tx, 0, cw, ch, "GOOOL!", &f.lyric, 0x5BD68A, ag * intro * pop, Align::Left);
+            c.text(tx, 0, cw, ch, "GOOOL!", &f.mid, 0x5BD68A, ag * intro * pop, Align::Left);
         }
         let la = ag * (1.0 - intro);
         if la > 0.0 {
-            let (hf, af) = if g.home_scored { (&f.title_big, &f.sub) } else { (&f.sub, &f.title_big) };
+            let (hf, af) = if g.home_scored { (&f.hero, &f.big_num) } else { (&f.big_num, &f.hero) };
             let (ha, aa) = if g.home_scored { (1.0, 0.6) } else { (0.6, 1.0) };
             let score = format!("{} - {}", g.hs, g.aws);
+            let ls = goal_crest as f32;
+            let ly = (ch as f32 - ls) / 2.0;
+            let crest = |c: &mut Canvas, id: &str, x: i32, a: f32| match crate::football::logo(id) {
+                Some(lg) => c.image(&lg, x as f32, ly, ls, 0.0, a),
+                None => c.surface(x as f32 + ls * 0.12, ly + ls * 0.12, ls * 0.76, ls * 0.76, ls * 0.38, WHITE, 0.15 * a),
+            };
             let mut x = tx;
+            crest(&mut c, &g.home_id, x, la * ha);
+            x += goal_crest + si(10);
             let w1 = c.measure(&g.home, hf);
             c.text(x, 0, w1 + si(2), ch, &g.home, hf, WHITE, la * ha, Align::Left);
-            x += w1 + si(12);
-            let w2 = c.measure(&score, &f.title_big);
-            c.text(x, 0, w2 + si(2), ch, &score, &f.title_big, 0x5BD68A, la, Align::Left);
-            x += w2 + si(12);
+            x += w1 + si(16);
+            let w2 = c.measure(&score, &f.mid);
+            c.text(x, 0, w2 + si(2), ch, &score, &f.mid, 0x5BD68A, la, Align::Left);
+            x += w2 + si(16);
             let w3 = c.measure(&g.away, af);
             c.text(x, 0, w3 + si(2), ch, &g.away, af, WHITE, la * aa, Align::Left);
+            x += w3 + si(10);
+            crest(&mut c, &g.away_id, x, la * aa);
         }
     }
     if ac > 0.0 && neo_pill {
@@ -1420,7 +1443,33 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
     // ---- expanded: header, left status column, content, tab bar
     let ae = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
-    if ae > 0.0 {
+    // While the island opens or closes, all of this is drawn once, fully
+    // shown, and then only laid over each frame at its fade: drawing it
+    // anew every frame took most of the frame.
+    let moving = UI.with(|u| u.borrow().anim_last.is_some()) && IN_ANIM.with(|f| f.get());
+    let ae_shown = ae;
+    let reuse = moving && ae > 0.0 && CONTENT.with(|cc| {
+        let cc = cc.borrow();
+        let Some((lw, layer, lhits)) = cc.as_ref() else { return false };
+        let dx = (ww - lw) / 2;
+        c.blend(layer, *lw, dx, ae);
+        hits.extend(lhits.iter().map(|(r, k)| (RECT { left: r.left + dx, right: r.right + dx, ..*r }, *k)));
+        true
+    });
+    let build = (moving || pre) && ae > 0.0 && !reuse;
+    let mut under: Option<Canvas> = None;
+    if build {
+        // draw into a clear layer of its own, fully shown
+        // as tall as the open island, so nothing near its bottom is cut
+        if let Some(mut layer) = Canvas::new(ww, wh.max(eh + si(26))) {
+            layer.glass = c.glass.clone();
+            std::mem::swap(&mut c, &mut layer);
+            under = Some(layer);
+        }
+    }
+    let hits_before = hits.len();
+    let ae = if build && under.is_some() { 1.0 } else { ae };
+    if ae > 0.0 && !reuse {
         let lt = unsafe { GetLocalTime() };
         // the new look tints the whole island for Müzik (the song's colors) and Odak
         if neo {
@@ -2761,8 +2810,20 @@ fn render_island(h: HWND, e: &Env) -> bool {
             neo::header(&mut c, &f, &mut hits, e.dpi, ex, ew, ae_bar, tab, md_face, eh);
         }
     }
+    if let Some(mut base) = under.take() {
+        // keep the layer for the rest of the move, then lay it on this frame
+        std::mem::swap(&mut c, &mut base);
+        let layer = base.snapshot();
+        c.blend(&layer, ww, 0, ae_shown);
+        let lhits: Vec<(RECT, Hit)> = hits[hits_before..].to_vec();
+        CONTENT.with(|cc| *cc.borrow_mut() = Some((ww, layer, lhits)));
+    }
     let x0 = (e.mon.left + e.mon.right) / 2 - ww / 2;
     let y0 = e.mon.top;
+    if pre {
+        // only the content layer was wanted: nothing is shown
+        return true;
+    }
     c.opacity = ghost_opacity().0;
     c.present(h, x0, y0);
     UI.with(|u| {
@@ -3241,6 +3302,8 @@ fn check_game() {
                 let _ = KillTimer(Some(h), t);
             }
             fast_timers(false);
+            ANIM_CHAIN.store(false, Ordering::Relaxed);
+            UI.with(|u| u.borrow_mut().anim_last = None);
             UI.with(|u| {
                 let mut u = u.borrow_mut();
                 u.face_on = false;
@@ -3275,7 +3338,22 @@ fn prepare() -> Option<Env> {
     Some(e)
 }
 
+thread_local! {
+    /// set while the open island's content is drawn ahead of a move
+    static PREBUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the expanded content drawn once for the current open / close move:
+    /// (canvas width, pixels, its hits)
+    static CONTENT: std::cell::RefCell<Option<(i32, Vec<u32>, Vec<(RECT, Hit)>)>> = const { std::cell::RefCell::new(None) };
+    /// the frame being drawn is the open / close move's own
+    static IN_ANIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn render_isl_only(e: &Env) {
+    // while the island moves only the move draws it, one frame per tick;
+    // anything else that wants a frame is drawn by the next one anyway
+    if UI.with(|u| u.borrow().anim_last.is_some()) && !IN_ANIM.with(|f| f.get()) {
+        return;
+    }
     let h = state::island();
     let vis = e.set.island() && {
         UI.with(|u| {
@@ -4138,6 +4216,35 @@ fn fast_timers(on: bool) {
     }
 }
 
+/// The move is running: each frame posts the next one after the screen's
+/// refresh, so frames land evenly, once per refresh.
+static ANIM_CHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A tick of the starting timer: it only starts the chain of frames.
+fn anim_tick(h: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(h), T_ANIM);
+    }
+    if !ANIM_CHAIN.swap(true, Ordering::Relaxed) {
+        prebuild_content();
+        anim_step(h);
+    }
+}
+
+/// Draws the open island's content into its layer before a move starts, so
+/// no frame of the move has to (it is the slow part): the island stands
+/// still while this runs, so the time it takes is not seen.
+fn prebuild_content() {
+    CONTENT.with(|cc| *cc.borrow_mut() = None);
+    let Some(e) = prepare() else { return };
+    if !e.set.island() || !e.set.expand {
+        return;
+    }
+    PREBUILD.with(|p| p.set(true));
+    let _ = render_island(state::island(), &e);
+    PREBUILD.with(|p| p.set(false));
+}
+
 fn anim_step(h: HWND) {
     // by the clock, not by frames: a slow frame skips ahead instead of
     // slowing the whole move down
@@ -4153,9 +4260,25 @@ fn anim_step(h: HWND) {
     if !done {
         fast_timers(true);
     }
+    IN_ANIM.with(|f| f.set(true));
     render_island_frame();
+    IN_ANIM.with(|f| f.set(false));
+    if !done {
+        // wait for the refresh, then the next frame (other messages are
+        // handled in between)
+        unsafe {
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            let _ = PostMessageW(Some(h), state::WM_APP_ANIM, WPARAM(0), LPARAM(0));
+        }
+    }
     if done {
+        ANIM_CHAIN.store(false, Ordering::Relaxed);
         UI.with(|u| u.borrow_mut().anim_last = None);
+        CONTENT.with(|cc| *cc.borrow_mut() = None);
+        if t >= 1.0 {
+            // drawn for real once it stands still: live text, exact hits
+            render_island_frame();
+        }
         fast_timers(false);
         unsafe {
             let _ = KillTimer(Some(h), T_ANIM);
@@ -5003,7 +5126,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             settings_win::refresh();
         }
         // Cam: a fresh copy of the screen under the island
-        state::WM_APP_GLASS => render_island_frame(),
+        // a new copy of the screen; while the island moves its next frame
+        // picks it up anyway
+        state::WM_APP_GLASS => {
+            if !UI.with(|u| u.borrow().anim_last.is_some()) {
+                render_island_frame();
+            }
+        }
         // the text box closed
         state::WM_APP_GEMINI => {
             maybe_collapse();
@@ -5060,7 +5189,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                 }
             }
-            T_ANIM => anim_step(h),
+            T_ANIM => anim_tick(h),
             T_PROGRESS => {
                 let playing = state::STATE.lock().unwrap().media.as_ref().is_some_and(|m| m.playing);
                 if playing && !UI.with(|u| u.borrow().face_on) {
@@ -5176,6 +5305,11 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_DROPFILES if h == state::island() => {
             let files = crate::shelf::dropped(HDROP(wp.0 as *mut _));
             shelve(files);
+        }
+        state::WM_APP_ANIM => {
+            if ANIM_CHAIN.load(Ordering::Relaxed) {
+                anim_step(h);
+            }
         }
         state::WM_APP_DRAG => match wp.0 {
             // files came over the island: open on Raf and hold it open
@@ -5372,10 +5506,16 @@ pub fn run() {
             }
         }
         // TEPE_GOAL=1 plays the goal animation (testing)
-        if std::env::var("TEPE_GOAL").is_ok() {
+        // (TEPE_GOAL=<home id>,<away id> also shows those crests)
+        if let Ok(ids) = std::env::var("TEPE_GOAL") {
+            let (hid, aid) = ids.split_once(',').unwrap_or(("", ""));
+            crate::football::logo(hid);
+            crate::football::logo(aid);
             *crate::football::GOAL_FX.lock().unwrap() = Some(crate::football::GoalFx {
                 home: "AEK".into(),
                 away: "GS".into(),
+                home_id: hid.into(),
+                away_id: aid.into(),
                 hs: 0,
                 aws: 1,
                 home_scored: false,

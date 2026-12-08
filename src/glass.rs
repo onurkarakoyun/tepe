@@ -93,10 +93,23 @@ pub fn set_open(open: bool) {
         OPEN.store(false, Ordering::Relaxed);
     }
 }
+/// the island is opening or closing: no copies are taken meanwhile
+static MOVING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_moving(on: bool) {
+    MOVING.store(on, Ordering::Relaxed);
+}
+
 /// false once hiding from captures failed (old Windows): no glass then
 static WORKS: AtomicBool = AtomicBool::new(true);
 
 const SCALE: i32 = 2;
+
+/// How much the island's glass darkens what is behind it, for white text:
+/// more over a light wall. Cards inside use half of it.
+pub fn body_veil(light: f32) -> f32 {
+    (0.30 + 0.45 * light).min(0.85)
+}
 
 /// The latest blurred background, if there is one for this area.
 pub fn current() -> Option<Arc<Backdrop>> {
@@ -131,7 +144,7 @@ fn run() {
     let mut last = Instant::now() - Duration::from_secs(10);
     loop {
         std::thread::sleep(Duration::from_millis(40));
-        if !ON.load(Ordering::Relaxed) || !WORKS.load(Ordering::Relaxed) {
+        if !ON.load(Ordering::Relaxed) || !WORKS.load(Ordering::Relaxed) || MOVING.load(Ordering::Relaxed) {
             continue;
         }
         let kick = KICK.swap(false, Ordering::Relaxed);
@@ -143,6 +156,10 @@ fn run() {
         let h = HWND(HWND_ISL.load(Ordering::Relaxed) as *mut _);
         let area = *AREA.lock().unwrap();
         if let Some(b) = capture(h, area) {
+            // the island's frames only copy these: made here, not on its thread
+            let veil = body_veil(b.light);
+            b.veiled(veil);
+            b.veiled(veil * 0.5);
             *SHOT.lock().unwrap() = Some(Arc::new(b));
             crate::state::post(crate::state::WM_APP_GLASS);
         }

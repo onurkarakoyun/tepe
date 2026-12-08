@@ -93,6 +93,9 @@ fn kind_of(text: &str, scoring: bool, red: bool) -> Kind {
 pub struct GoalFx {
     pub home: String,
     pub away: String,
+    /// crests, by team id
+    pub home_id: String,
+    pub away_id: String,
     pub hs: i32,
     pub aws: i32,
     pub home_scored: bool,
@@ -103,8 +106,23 @@ pub static GOAL_FX: Mutex<Option<GoalFx>> = Mutex::new(None);
 
 /// A sample goal, to see the effect (settings › Futbol).
 pub fn demo_goal() {
-    *GOAL_FX.lock().unwrap() = Some(GoalFx { home: "AEK".into(), away: "GS".into(), hs: 0, aws: 1, home_scored: false, at: Instant::now() });
-    crate::notifs::push(crate::notifs::Icon::Goal, "⚽ GOL! Galatasaray (örnek)", "AEK Athens 0-1 Galatasaray   23'", None);
+    // a real match from the scoreboard when there is one, so the crests show
+    let m = MATCHES.lock().unwrap().as_ref().and_then(|v| {
+        v.iter().find(|m| m.fav && !m.home_id.is_empty()).or_else(|| v.iter().find(|m| !m.home_id.is_empty())).cloned()
+    });
+    let fx = match &m {
+        Some(m) => GoalFx { home: m.home_abbr.clone(), away: m.away_abbr.clone(), home_id: m.home_id.clone(), away_id: m.away_id.clone(), hs: m.hs, aws: m.aws + 1, home_scored: false, at: Instant::now() },
+        None => GoalFx { home: "AEK".into(), away: "GS".into(), home_id: String::new(), away_id: String::new(), hs: 0, aws: 1, home_scored: false, at: Instant::now() },
+    };
+    let (who, line) = match &m {
+        Some(m) => (m.away.clone(), format!("{} {}-{} {}", m.home, fx.hs, fx.aws, m.away)),
+        None => ("Galatasaray".into(), "AEK Athens 0-1 Galatasaray   23'".into()),
+    };
+    // load the crests now, so they are there when the score shows
+    logo(&fx.home_id);
+    logo(&fx.away_id);
+    *GOAL_FX.lock().unwrap() = Some(fx);
+    crate::notifs::push(crate::notifs::Icon::Goal, &format!("⚽ GOL! {who} (örnek)"), &line, None);
     state::post(state::WM_APP_UPDATE);
 }
 pub const GOAL_FX_SECS: f32 = 8.0;
@@ -291,10 +309,14 @@ fn announce(old: &HashMap<String, Match>, m: &Match, all_goals: bool) {
         let who = if home_scored { &m.home } else { &m.away };
         let scorer = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| e.player.clone()).unwrap_or_default();
         let extra = if scorer.is_empty() { String::new() } else { format!("  ·  {scorer}") };
+        logo(&m.home_id);
+        logo(&m.away_id);
         crate::tray::notify_with(h, &format!("⚽ GOL! {who}"), &format!("{line}   {}{extra}", m.clock), crate::notifs::Icon::Goal, link.clone());
         *GOAL_FX.lock().unwrap() = Some(GoalFx {
             home: m.home_abbr.clone(),
             away: m.away_abbr.clone(),
+            home_id: m.home_id.clone(),
+            away_id: m.away_id.clone(),
             hs: m.hs,
             aws: m.aws,
             home_scored,
@@ -398,7 +420,7 @@ pub fn logo(id: &str) -> Option<std::sync::Arc<state::Cover>> {
 fn fetch_logo(id: &str) -> Option<state::Cover> {
     use windows::Graphics::Imaging::*;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-    const N: u32 = 48;
+    const N: u32 = 96;
     let path = format!("/combiner/i?img=/i/teamlogos/soccer/500/{id}.png&w={N}&h={N}");
     let (status, bytes) = crate::http::request_bytes("GET", "a.espncdn.com", &path, "", &[]).ok()?;
     if status != 200 || bytes.is_empty() {

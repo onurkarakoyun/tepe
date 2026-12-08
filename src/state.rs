@@ -25,6 +25,8 @@ pub const WM_APP_QUIT: u32 = WM_APP + 8;
 pub const WM_APP_GLASS: u32 = WM_APP + 9;
 /// files are dragged over the island: wparam 1 in, 0 out, 2 dropped
 pub const WM_APP_DRAG: u32 = WM_APP + 10;
+/// the next frame of the open / close move, right after the screen's refresh
+pub const WM_APP_ANIM: u32 = WM_APP + 11;
 
 /// The app's name, and its little character's.
 pub const APP: &str = "Tepe";
