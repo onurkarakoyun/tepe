@@ -174,6 +174,10 @@ enum Tab {
     Devices,
     Weather,
     Todo,
+    /// Raf: files dropped on the island
+    Tray,
+    /// İş / Ders / Uyku / Oyun profiles
+    Modes,
 }
 
 /// Where the Futbol tab has been, so the back button retraces it.
@@ -234,6 +238,25 @@ enum Hit {
     FocusDial,
     CalView(bool),
     QuickAdd,
+    /// Ajanda: a new event in Google Calendar
+    CalAdd,
+    /// Raf: open, forget, show in its folder, forget all
+    ShelfOpen(usize),
+    ShelfDel(usize),
+    ShelfReveal(usize),
+    ShelfClear,
+    /// Modlar: pick a profile, flip one of its switches, start / end it
+    ModeSel(usize),
+    ModeSwitch(u32),
+    ModeStart,
+    ModeEnd,
+    /// Genel: the big clock (true) or the cards, the clock's editor, its
+    /// font, its color and its size (a slider)
+    HomeClock(bool),
+    ClockEdit(bool),
+    ClockFont(u8),
+    ClockColor(u8),
+    ClockSize,
 }
 
 struct Ui {
@@ -294,6 +317,10 @@ struct Ui {
     /// the new look: the focus length picked on the ruler, the calendar's month view
     focus_min: u64,
     cal_month: bool,
+    /// a short message in the small notch (a file put on the shelf…)
+    notice: Option<(String, Instant)>,
+    /// Genel's big-clock editor is open
+    clock_edit: bool,
     last_active: Instant,
     strip_vis: bool,
     isl_vis: bool,
@@ -343,6 +370,8 @@ impl Default for Ui {
             drag_val: 0.0,
             focus_min: 25,
             cal_month: false,
+            notice: None,
+            clock_edit: false,
             last_active: Instant::now(),
             strip_vis: false,
             isl_vis: false,
@@ -1014,6 +1043,8 @@ enum Lead {
     Media,
     Orb(CState),
     Timer(f32),
+    /// a round badge with a Fluent glyph (the shelf, a mode)
+    Glyph(&'static str, u32),
 }
 
 /// What the small notch says next to the face.
@@ -1033,13 +1064,13 @@ fn greeting(hour: u16) -> &'static str {
     }
 }
 
-const TABS: [(Tab, &str, &str, bool); 15] = [
+const TABS: [(Tab, &str, &str, bool); 17] = [
     (Tab::Home, ICON_HOME, "Genel", false),
     (Tab::Music, ICON_MUSIC, "Müzik", false),
     (Tab::Claude, SYM_CLAUDE, "Claude", true),
     (Tab::Gemini, SYM_GEMINI, "Nova", true),
-    (Tab::Timer, "\u{E916}", "Sayaç", false),
-    (Tab::Calendar, "\u{E787}", "Takvim", false),
+    (Tab::Timer, "\u{E916}", "Odak", false),
+    (Tab::Calendar, "\u{E787}", "Ajanda", false),
     (Tab::Clipboard, "\u{E77F}", "Pano", false),
     (Tab::Notes, "\u{E70B}", "Notlar", false),
     (Tab::Tools, "\u{E90F}", "Araçlar", false),
@@ -1049,6 +1080,28 @@ const TABS: [(Tab, &str, &str, bool); 15] = [
     (Tab::Devices, ICON_DEVICES, "Cihazlar", false),
     (Tab::Weather, "\u{26C5}", "Hava", true),
     (Tab::Todo, "\u{E73A}", "Yapılacak", false),
+    (Tab::Tray, "\u{E7B8}", "Raf", false),
+    (Tab::Modes, "\u{E708}", "Modlar", false),
+];
+
+/// The tab bar's order (TABS keeps its order: the hidden-tab bits point into it).
+/// Nova and Araçlar are not on the bar any more.
+const TAB_ORDER: [Tab; 15] = [
+    Tab::Home,
+    Tab::Claude,
+    Tab::Music,
+    Tab::Timer,
+    Tab::Calendar,
+    Tab::Clipboard,
+    Tab::Todo,
+    Tab::Tray,
+    Tab::Modes,
+    Tab::Football,
+    Tab::Weather,
+    Tab::System,
+    Tab::Devices,
+    Tab::Notifs,
+    Tab::Notes,
 ];
 
 /// Card background used across the tabs.
@@ -1070,7 +1123,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let busy = headline(&sessions).map(|s| s.state);
     let md_face = mood(media.as_ref(), busy);
     let both = e.set.mode == 2;
+    let notice = UI.with(|u| u.borrow().notice.clone()).filter(|n| n.1.elapsed() < Duration::from_secs(4));
+    let mode_on = crate::modes::active();
     let compact = match headline(&sessions) {
+        _ if notice.is_some() => notice.map(|n| Compact { lead: Lead::Glyph("\u{E7B8}", 0x7FB8FF), title: n.0, dim: false }),
         Some(s) => Some(Compact {
             lead: Lead::Orb(s.state),
             title: if s.detail.is_empty() { s.project.clone() } else { format!("{} · {}", s.project, s.detail) },
@@ -1082,6 +1138,11 @@ fn render_island(h: HWND, e: &Env) -> bool {
             let frac = 1.0 - rem.as_secs_f32() / tm.total.as_secs_f32().max(1.0);
             Some(Compact { lead: Lead::Timer(frac), title: format!("Odak · {}", fmt_dur(rem + Duration::from_millis(999))), dim: !tm.running() })
         }
+        None if mode_on.is_some_and(|i| crate::modes::MINUTES[i] == 0) && media.is_none() => mode_on.map(|i| Compact {
+            lead: Lead::Glyph(crate::modes::GLYPHS[i], 0xB69CFF),
+            title: format!("{} modu", crate::modes::NAMES[i]),
+            dim: false,
+        }),
         None => media.as_ref().map(|m| Compact {
             lead: Lead::Media,
             // with the taskbar strip on too, the song is already down there
@@ -1266,6 +1327,11 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     c.fill_rrect(ox + (d - k) / 2.0, oy + (d - k) / 2.0, k, k, k / 2.0, 0xF7B08C, ac);
                 }
                 Lead::Orb(st) => draw_orb(&mut c, lx + eq_w as f32 + sf(2.0), ly + sf(2.0), (lead - si(4)) as f32, st, ac, &f.small),
+                Lead::Glyph(g, col) => {
+                    let d = (lead - si(2)) as f32;
+                    c.fill_rrect(lx + sf(1.0), ly + sf(1.0), d, d, d / 2.0, col, 0.22 * ac);
+                    c.text(lx as i32 + si(1), ly as i32 + si(1), d as i32, d as i32, g, &f.small_icon, col, ac, Align::Center);
+                }
             }
         }
     }
@@ -1274,6 +1340,15 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let ae = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
     if ae > 0.0 {
         let lt = unsafe { GetLocalTime() };
+        // the new look tints the whole island for Müzik (the song's colors) and Odak
+        if neo {
+            let (cur, prev, p) = UI.with(|u| {
+                let u = u.borrow();
+                (u.tab, u.tab_prev, u.tab_at.map_or(1.0, |t| ease((t.elapsed().as_secs_f32() / TAB_ANIM_SECS).min(1.0))))
+            });
+            let w8 = |t: Tab| if cur == t { if prev == t { 1.0 } else { p } } else if prev == t { 1.0 - p } else { 0.0 };
+            neo::backdrop(&mut c, e.dpi, (px, -pr, pw, ph + pr, pr), ae * w8(Tab::Music), ae * w8(Tab::Timer), cover.as_deref());
+        }
         let pad = si(22);
         let hy = si(12);
         let hh = si(16);
@@ -1367,7 +1442,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let sel_extra = ex_new.max(ex_old);
         let room = gear_x - si(10) - x;
         // the ones taken away in the settings stay away (Genel and the open one never)
-        let shown: Vec<_> = TABS.iter().enumerate().filter(|(_, t)| t.0 != Tab::Gemini).filter(|(i, t)| t.0 == Tab::Home || t.0 == tab || e.set.tabs_hidden & (1 << i) == 0).map(|(_, t)| *t).collect();
+        let shown: Vec<_> = TAB_ORDER
+            .iter()
+            .filter_map(|o| TABS.iter().enumerate().find(|(_, t)| t.0 == *o))
+            .filter(|(i, t)| t.0 == Tab::Home || t.0 == tab || e.set.tabs_hidden & (1 << i) == 0)
+            .map(|(_, t)| *t)
+            .collect();
         let iw = ((room - sel_extra) / shown.len() as i32).min(si(44));
         let wid = |t: Tab| iw + if t == tab { (ex_new as f32 * tp) as i32 } else if t == prev { (ex_old as f32 * (1.0 - tp)) as i32 } else { 0 };
         let used: i32 = shown.iter().map(|t| wid(t.0)).sum();
@@ -1430,7 +1510,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
         // content area
         // the new tab's content slides in from the side of the old one
-        let ix = |t: Tab| TABS.iter().position(|x| x.0 == t).unwrap_or(0);
+        let ix = |t: Tab| TAB_ORDER.iter().position(|x| *x == t).unwrap_or(0);
         let dx = ((1.0 - tp) * sf(22.0)) as i32 * if ix(tab) >= ix(prev) { 1 } else { -1 };
 
         let ae_bar = ae;
@@ -1444,7 +1524,11 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let area = neo::Area { l: ml, t: mt, r: mr, b: mb };
         let (cal_month, todo_draft) = UI.with(|u| (u.borrow().cal_month, u.borrow().todo_draft.is_some()));
         match tab {
-            Tab::Home if neo => neo::home(&mut c, &f, &mut hits, e.dpi, area, ae, &media, cover.as_deref(), &sessions, accent),
+            Tab::Home if neo => neo::home(&mut c, &f, &mut hits, e.dpi, area, ae, &media, cover.as_deref(), accent),
+            Tab::Claude if neo && !sessions.is_empty() => neo::claude(&mut c, &f, &mut hits, e.dpi, area, ae, &sessions, md_face),
+            Tab::Clipboard if neo => neo::clips(&mut c, &f, &mut hits, e.dpi, area, ae),
+            Tab::Tray => neo::shelf(&mut c, &f, &mut hits, e.dpi, area, ae),
+            Tab::Modes => neo::modes(&mut c, &f, &mut hits, e.dpi, area, ae),
             Tab::Music if neo => neo::music(&mut c, &f, &mut hits, e.dpi, ex, area, ae, &media, cover.as_deref(), accent, e.set.lyrics),
             Tab::Todo if neo && !todo_draft => neo::todo(&mut c, &f, &mut hits, e.dpi, area, ae),
             Tab::Timer if neo => neo::focus(&mut c, &f, &mut hits, e.dpi, area, ae),
@@ -2588,7 +2672,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         }
         // the new look's status line goes on top of everything (Müzik's art)
         if neo {
-            neo::header(&mut c, &f, &mut hits, e.dpi, ex, ew, ae_bar, tab, md_face);
+            neo::header(&mut c, &f, &mut hits, e.dpi, ex, ew, ae_bar, tab, md_face, eh);
         }
     }
     let x0 = (e.mon.left + e.mon.right) / 2 - ww / 2;
@@ -2679,6 +2763,11 @@ fn left_status(tab: Tab, media: &Option<Media>, sessions: &[Session], batts: &[B
         Tab::Clipboard => (extras::CLIPS.lock().unwrap().len().to_string(), "KOPYA".into(), 0x7FB8FF),
         Tab::Notifs => (crate::notifs::NOTIFS.lock().unwrap().len().to_string(), "BİLDİRİM".into(), 0xF7B08C),
         Tab::Notes => (extras::notes().len().to_string(), "NOT".into(), 0xF7B08C),
+        Tab::Tray => (crate::shelf::all().len().to_string(), "DOSYA".into(), 0x7FB8FF),
+        Tab::Modes => match crate::modes::active() {
+            Some(i) => (crate::modes::NAMES[i].into(), "AÇIK".into(), green),
+            None => ("—".into(), "MOD YOK".into(), grey),
+        },
         Tab::Weather => match extras::weather() {
             Some(w) => (format!("{:.0}°", w.temp), upper(extras::sky(w.code)), wx_glyph(w.code, w.is_day).1),
             None => ("—".into(), "HAVA".into(), grey),
@@ -2813,7 +2902,15 @@ fn poll_cursor() {
         Some(*u.dwell.get_or_insert_with(Instant::now))
     });
     if dwell.is_some_and(|d| d.elapsed() >= Duration::from_millis(200)) {
-        UI.with(|u| u.borrow_mut().dwell = None);
+        // the mouse button held down while arriving: something is being dragged in
+        let dragging = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) } < 0;
+        UI.with(|u| {
+            let mut u = u.borrow_mut();
+            u.dwell = None;
+            if dragging {
+                u.tab = Tab::Tray;
+            }
+        });
         set_clickthru(false);
         on_hover(state::island());
     }
@@ -3449,12 +3546,14 @@ pub const HOME_DEFAULT: u32 = 2 | (1 << 2) | (1 << 4);
 /// Tab names in the bar's order, for the settings.
 /// The old Nova tab in TABS and its Genel card: gone, but their places stay
 /// so saved orders, sizes and hidden bits keep meaning the same things.
-pub const GEMINI_TAB: usize = 3;
 pub const GEMINI_CARD: usize = 2;
 
 pub fn tab_names() -> Vec<&'static str> {
     TABS.iter().map(|t| t.2).collect()
 }
+
+/// TABS entries the settings never offer (Nova, Araçlar).
+pub const GONE_TABS: [usize; 2] = [3, 8];
 
 /// A label over one line, centred in a card.
 #[allow(clippy::too_many_arguments)]
@@ -3949,6 +4048,7 @@ fn apply_drag(kind: Hit, v: f32, done: bool) {
             }
         }
         Hit::FocusDial if done => set_focus(v),
+        Hit::ClockSize if done => neo::set_clock_size(v),
         _ => {}
     }
 }
@@ -3969,7 +4069,7 @@ fn drag_start(h: HWND, lp: LPARAM) {
         let u = u.borrow();
         u.hits
             .iter()
-            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek | Hit::Mix(_) | Hit::FocusDial) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek | Hit::Mix(_) | Hit::FocusDial | Hit::ClockSize) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
             .copied()
     });
     if let Some((r, kind)) = found {
@@ -4209,6 +4309,10 @@ fn on_click(h: HWND, lp: LPARAM) {
         }
         Some(Hit::TimerReset) => {
             extras::timer_reset();
+            // a mode with a timer ends with it
+            if crate::modes::active().is_some_and(|i| crate::modes::MINUTES[i] > 0) {
+                crate::modes::end();
+            }
             render();
         }
         Some(Hit::TimerAdd(min)) => {
@@ -4225,6 +4329,61 @@ fn on_click(h: HWND, lp: LPARAM) {
                 u.cal_month = month;
                 u.list_scroll = 0;
             });
+            render();
+        }
+        Some(Hit::CalAdd) => neo::open_url("https://calendar.google.com/calendar/r/eventedit"),
+        Some(Hit::ShelfOpen(i)) => crate::shelf::open(i),
+        Some(Hit::ShelfReveal(i)) => crate::shelf::reveal(i),
+        Some(Hit::ShelfDel(i)) => {
+            crate::shelf::remove(i);
+            render();
+        }
+        Some(Hit::ShelfClear) => {
+            crate::shelf::clear();
+            render();
+        }
+        Some(Hit::ModeSel(i)) => {
+            crate::modes::select(i);
+            render();
+        }
+        Some(Hit::ModeSwitch(bit)) => {
+            crate::modes::toggle(crate::modes::selected(), bit);
+            render();
+        }
+        Some(Hit::ModeStart) => {
+            crate::modes::start(crate::modes::selected());
+            unsafe {
+                SetTimer(Some(state::overlay()), T_TIMER, 1000, None);
+            }
+            render();
+        }
+        Some(Hit::ModeEnd) => {
+            crate::modes::end();
+            render();
+        }
+        Some(Hit::HomeClock(on)) => {
+            state::set_reg_dword(state::KEY, w!("HomeClock"), on as u32);
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.tab = Tab::Home;
+                u.clock_edit = false;
+            });
+            render();
+        }
+        Some(Hit::ClockEdit(on)) => {
+            UI.with(|u| u.borrow_mut().clock_edit = on);
+            render();
+        }
+        Some(Hit::ClockFont(k)) => {
+            state::set_reg_dword(state::KEY, w!("ClockFont"), k as u32);
+            render();
+        }
+        Some(Hit::ClockColor(k)) => {
+            state::set_reg_dword(state::KEY, w!("ClockColor"), k as u32);
+            render();
+        }
+        Some(Hit::ClockSize) => {
+            neo::set_clock_size(((frac - 0.02) / 0.96).clamp(0.0, 1.0));
             render();
         }
         Some(Hit::QuickAdd) => {
@@ -4508,6 +4667,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             T_TIMER => {
                 if extras::timer_finished() {
                     let _ = KillTimer(Some(h), T_TIMER);
+                    crate::modes::end();
                     tray::balloon(h, "Süre doldu", "Odak süren bitti, biraz mola ver.");
                     crate::notifs::push(crate::notifs::Icon::Timer, "Süre doldu", "Odak süren bitti, biraz mola ver.", None);
                 } else if !extras::TIMER.lock().unwrap().running() && !tools::ticking() {
@@ -4565,8 +4725,23 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_DROPFILES if h == state::island() => {
+            let files = crate::shelf::dropped(HDROP(wp.0 as *mut _));
+            if !files.is_empty() {
+                crate::shelf::add(&files);
+                let msg = if files.len() == 1 { format!("Rafa kondu · {}", crate::shelf::name(&files[0])) } else { format!("{} dosya rafa kondu", files.len()) };
+                UI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    u.tab = Tab::Tray;
+                    u.list_scroll = 0;
+                    u.notice = Some((msg, Instant::now()));
+                });
+                render();
+            }
+        }
         WM_DESTROY => {
             if h == state::overlay() {
+                crate::modes::end();
                 tray::remove(h);
                 crate::taskbar::restore_shell();
                 PostQuitMessage(0);
@@ -4651,6 +4826,8 @@ pub fn run() {
         let Ok(hi) = make(w!("Tepe Ada")) else { return };
         state::OVERLAY.store(h.0 as isize, Ordering::Relaxed);
         state::ISLAND.store(hi.0 as isize, Ordering::Relaxed);
+        // files can be dropped on the island: they go on the shelf (Raf)
+        crate::shelf::accept(hi);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
 
         tray::add(h);
@@ -4691,6 +4868,8 @@ pub fn run() {
                     "notifs" => Tab::Notifs,
                     "weather" | "weather2" => Tab::Weather,
                     "todo" => Tab::Todo,
+                    "tray" => Tab::Tray,
+                    "modes" => Tab::Modes,
                     "devices" => Tab::Devices,
                     _ => Tab::Home,
                 };

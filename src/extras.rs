@@ -97,6 +97,39 @@ pub fn timer_finished() -> bool {
 /// Newest first; kept in memory only, never written to disk.
 pub static CLIPS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
 
+/// When each clip was copied, by its key (see clip_key): for "2 dk" labels.
+static CLIP_AT: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+
+fn clip_key(c: &Clip) -> u64 {
+    match c {
+        Clip::Text(t) => hash(t.as_bytes()) ^ (t.len() as u64).rotate_left(17),
+        Clip::Image(i) => i.hash,
+    }
+}
+
+/// How long ago this clip was copied (None for ones from before Tepe started).
+pub fn clip_age(c: &Clip) -> Option<Duration> {
+    let k = clip_key(c);
+    CLIP_AT.lock().unwrap().iter().find(|x| x.0 == k).map(|x| x.1.elapsed())
+}
+
+/// What a copied text looks like: 0 text, 1 color (#22C1A4), 2 link, 3 code.
+pub fn clip_kind(t: &str) -> u8 {
+    let s = t.trim();
+    let hex = s.strip_prefix('#').unwrap_or("");
+    if (hex.len() == 6 || hex.len() == 3) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return 1;
+    }
+    if !s.contains(char::is_whitespace) && (s.starts_with("http://") || s.starts_with("https://") || s.starts_with("www.")) {
+        return 2;
+    }
+    let code_marks = ["{", "}", "();", "=>", "->", "::", "fn ", "const ", "let ", "def ", "import ", "git ", "npm ", "cargo ", "cd ", "$ ", "</"];
+    if s.lines().count() > 1 && s.lines().any(|l| l.starts_with("    ") || l.starts_with('\t')) || code_marks.iter().any(|m| s.contains(m)) {
+        return 3;
+    }
+    0
+}
+
 #[derive(Clone)]
 pub enum Clip {
     Text(String),
@@ -233,6 +266,13 @@ pub fn on_clipboard(h: HWND) {
         (Clip::Image(a), Clip::Image(b)) => a.hash != b.hash,
         _ => true,
     });
+    {
+        let k = clip_key(&clip);
+        let mut at = CLIP_AT.lock().unwrap();
+        at.retain(|x| x.0 != k);
+        at.insert(0, (k, Instant::now()));
+        at.truncate(MAX_CLIPS);
+    }
     c.insert(0, clip);
     c.truncate(MAX_CLIPS);
     // drop the oldest pictures once they use more than the budget

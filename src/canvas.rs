@@ -382,6 +382,44 @@ impl Canvas {
         }
     }
 
+    /// Like `fade_h`, top to bottom.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fade_v(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32, a0: f32, a1: f32) {
+        let (x0, y0, x1, y1) = self.bounds(x, y, w, h, 0.0);
+        let cw = self.w;
+        let px = self.px();
+        for py in y0..y1.min((y + h).ceil() as i32) {
+            let t = ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+            for qx in x0..x1.min((x + w).ceil() as i32) {
+                over(&mut px[(py * cw + qx) as usize], c, a0 + (a1 - a0) * t);
+            }
+        }
+    }
+
+    /// A square image filling a `w`×`h` rounded rectangle, cropped to fit
+    /// (the middle of it is kept), with `a` alpha.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_cover(&mut self, img: &Cover, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
+        let n = img.n;
+        let nf = n as f32;
+        let s = w.max(h);
+        let scale = nf / s;
+        let (ox, oy) = ((s - w) / 2.0, (s - h) / 2.0);
+        self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
+            let cov = a * (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                return;
+            }
+            let u = ((qx as f32 + 0.5 - x + ox) * scale).clamp(0.0, nf - 1.0) as usize;
+            let v = ((qy as f32 + 0.5 - y + oy) * scale).clamp(0.0, nf - 1.0) as usize;
+            let sp = img.px[v * n + u];
+            let inv = 1.0 - ((sp >> 24) & 255) as f32 / 255.0 * cov;
+            let dv = *p;
+            let ch = |sh: u32| ((((sp >> sh) & 255) as f32 * cov + ((dv >> sh) & 255) as f32 * inv).round() as u32).min(255);
+            *p = (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0);
+        });
+    }
+
     /// Height that word-wrapped text needs at width `w`.
     #[allow(dead_code)]
     pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {

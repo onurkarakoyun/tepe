@@ -114,6 +114,10 @@ pub fn notify_with(h: HWND, title: &str, text: &str, icon: crate::notifs::Icon, 
 
 /// A plain notification (no warning sign), e.g. a goal.
 pub fn notify(h: HWND, title: &str, text: &str) {
+    // a mode that lets only Claude through keeps these in the Bildirimler tab only
+    if crate::modes::quiet() {
+        return;
+    }
     let (title, text) = (&*crate::i18n::t(title), &*crate::i18n::t(text));
     let mut n = nid(h);
     n.uFlags = NIF_INFO;

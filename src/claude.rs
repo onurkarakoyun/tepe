@@ -44,6 +44,78 @@ pub struct Session {
     pub phase: u8,
     /// last few actions, newest last
     pub recent: Vec<String>,
+    /// the latest file change, for the live diff on the Claude tab
+    pub diff: Option<Diff>,
+}
+
+/// A few lines of the last edit: the file, how many lines went and came,
+/// and a handful of them (true: added).
+#[derive(Clone, Default)]
+pub struct Diff {
+    pub file: String,
+    pub plus: usize,
+    pub minus: usize,
+    pub lines: Vec<(bool, String)>,
+}
+
+/// Lines removed and added between two texts, with the common start and end cut off.
+fn diff_of(old: &str, new: &str) -> (usize, usize, Vec<(bool, String)>) {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let mut pre = 0;
+    while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+        suf += 1;
+    }
+    let (gone, came) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let cut = |l: &str| l.trim_end().chars().take(90).collect::<String>();
+    let mut lines: Vec<(bool, String)> = gone.iter().filter(|l| !l.trim().is_empty()).take(2).map(|l| (false, cut(l))).collect();
+    lines.extend(came.iter().filter(|l| !l.trim().is_empty()).take(4 - lines.len().min(2)).map(|l| (true, cut(l))));
+    (came.len(), gone.len(), lines)
+}
+
+/// The diff part of a hook message for an edit, if this tool is one.
+fn diff_json(tool: &str, input: &Value) -> Value {
+    let (old, new) = match tool {
+        "Edit" => (s(input, "old_string").to_string(), s(input, "new_string").to_string()),
+        "MultiEdit" => {
+            let e = input.get("edits").and_then(|e| e.get(0)).unwrap_or(&Value::Null);
+            (s(e, "old_string").to_string(), s(e, "new_string").to_string())
+        }
+        "Write" => (String::new(), s(input, "content").to_string()),
+        _ => return Value::Null,
+    };
+    let (plus, minus, lines) = diff_of(&old, &new);
+    json!({
+        "f": base(s(input, "file_path")),
+        "p": plus,
+        "m": minus,
+        "l": lines.iter().map(|(add, t)| json!([add, t])).collect::<Vec<_>>(),
+    })
+}
+
+/// Claude Code turns finished today: (local day, count), kept across restarts.
+static JOBS: Mutex<Option<(i64, u32)>> = Mutex::new(None);
+
+pub fn jobs_today() -> u32 {
+    let today = crate::extras::today().0;
+    let mut j = JOBS.lock().unwrap();
+    let (d, n) = *j.get_or_insert_with(|| {
+        let d = crate::state::reg_dword(crate::state::KEY, w!("JobsDay")).unwrap_or(0) as i64;
+        (d, crate::state::reg_dword(crate::state::KEY, w!("Jobs")).unwrap_or(0))
+    });
+    if d == today { n } else { 0 }
+}
+
+fn count_job() {
+    let today = crate::extras::today().0;
+    let n = jobs_today() + 1;
+    *JOBS.lock().unwrap() = Some((today, n));
+    crate::state::set_reg_dword(crate::state::KEY, w!("JobsDay"), today as u32);
+    crate::state::set_reg_dword(crate::state::KEY, w!("Jobs"), n);
 }
 
 fn phase_of(tool: &str) -> Option<u8> {
@@ -128,6 +200,7 @@ pub fn run_hook() {
         "x": tool_target(tool, v.get("tool_input").unwrap_or(&Value::Null)),
         "m": text,
         "n": s(&v, "notification_type"),
+        "d": if ev == "PreToolUse" { diff_json(tool, v.get("tool_input").unwrap_or(&Value::Null)) } else { Value::Null },
     })
     .to_string();
     log(&format!("in={} out={msg}", raw.len()));
@@ -202,6 +275,7 @@ pub fn apply(json: &str) -> Alert {
                 prompt_at: now,
                 phase: 0,
                 recent: Vec::new(),
+                diff: None,
             });
             list.len() - 1
         }
@@ -222,12 +296,24 @@ pub fn apply(json: &str) -> Alert {
             se.prompt_at = now;
             se.phase = 0;
             se.recent.clear();
+            se.diff = None;
         }
         "PreToolUse" => {
             se.state = CState::Working;
             se.detail = tool_label();
             if let Some(p) = phase_of(s(&v, "t")) {
                 se.phase = se.phase.max(p);
+            }
+            if let Some(d) = v.get("d").filter(|d| d.is_object()) {
+                se.diff = Some(Diff {
+                    file: s(d, "f").to_string(),
+                    plus: d["p"].as_u64().unwrap_or(0) as usize,
+                    minus: d["m"].as_u64().unwrap_or(0) as usize,
+                    lines: d["l"]
+                        .as_array()
+                        .map(|a| a.iter().map(|x| (x[0].as_bool().unwrap_or(false), x[1].as_str().unwrap_or("").to_string())).collect())
+                        .unwrap_or_default(),
+                });
             }
             if se.recent.last() != Some(&se.detail) {
                 se.recent.push(se.detail.clone());
@@ -259,6 +345,9 @@ pub fn apply(json: &str) -> Alert {
             _ => {}
         },
         "Stop" => {
+            if se.state != CState::Done {
+                count_job();
+            }
             se.state = CState::Done;
             se.phase = 3;
             let m = s(&v, "m");

@@ -389,8 +389,8 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
     let mut ny = s(86);
     let nh = s(38);
     for (i, (icon, title, _)) in PAGES.iter().enumerate() {
-        // the Asistan page went away with Gemini
-        if i == ASSISTANT_PAGE {
+        // the Asistan page went away with Gemini, Araçlar with its tab
+        if i == ASSISTANT_PAGE || i == 7 {
             continue;
         }
         let (nx, nw) = (s(10), side - s(20));
@@ -604,7 +604,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         }
         8 => {
             let names = crate::overlay::tab_names();
-            let chips = names.iter().enumerate().skip(1).filter(|(i, _)| *i != crate::overlay::GEMINI_TAB).map(|(i, n)| (*n, set.tabs_hidden & (1 << i) == 0, Act::TabShow(i as u32))).collect();
+            let chips = names.iter().enumerate().skip(1).filter(|(i, _)| !crate::overlay::GONE_TABS.contains(i)).map(|(i, n)| (*n, set.tabs_hidden & (1 << i) == 0, Act::TabShow(i as u32))).collect();
             let mut tabs = row("Sekmeler", None, Ctrl::Chips(chips));
             tabs.h = 110;
             p.card(&mut y, vec![tabs]);

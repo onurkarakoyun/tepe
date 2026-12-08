@@ -7,8 +7,8 @@
 
 use super::*;
 
-/// Warm light used behind the dials.
-const EMBER: u32 = 0xE8743B;
+
+
 const SOFT: u32 = 0xF7B08C;
 
 /// The content box of a tab, in island pixels.
@@ -58,7 +58,7 @@ fn round_button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, cx: i32,
 
 /// The status line across the top: date, Nova's eyes, volume and the time.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, ex: i32, ew: i32, ae: f32, tab: Tab, md: Mood) {
+pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, ex: i32, ew: i32, ae: f32, tab: Tab, md: Mood, _eh: i32) {
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
     let lt = unsafe { GetLocalTime() };
@@ -87,6 +87,9 @@ pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     let cw = c.measure(&clock, &f.caps_bold);
     let tx = dx - si(10) - cw;
     c.text(tx, hy, cw + 2, hh, &clock, &f.caps_bold, WHITE, ae * 0.85, Align::Left);
+    // the time opens Genel's big clock (and back to the cards)
+    let big = tab == Tab::Home && home_clock();
+    hit(hits, tx - si(4), 0, cw + si(8), hy + hh + si(4), Hit::HomeClock(!big));
 
     let lv = *audio::LEVELS.lock().unwrap();
     let vw = si(78);
@@ -100,11 +103,17 @@ pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     slider(c, x1, hy, vw, hh, v, WHITE, ae * 0.75, sf(0.7));
     hit(hits, x1 - si(4), hy - si(3), vw + si(8), hh + si(6), Hit::Vol(false));
 
-    // the calendar picks its view up here: a day line or the month
-    if tab == Tab::Calendar && extras::has_calendar() {
+    // the calendar picks its view up here (month view only; the day view has them itself)
+    if tab == Tab::Calendar && extras::has_calendar() && UI.with(|u| u.borrow().cal_month) {
         let month = UI.with(|u| u.borrow().cal_month);
         let sh = si(20);
         let mut x = vx - si(14);
+        // + : a new event in Google Calendar
+        x -= sh;
+        c.fill_rrect(x as f32, (hy - si(1)) as f32, sh as f32, sh as f32, sh as f32 / 2.0, WHITE, ae);
+        c.text(x, hy - si(1), sh, sh, "\u{E710}", &f.small_icon, 0x101010, ae, Align::Center);
+        hit(hits, x, hy - si(1), sh, sh, Hit::CalAdd);
+        x -= si(6);
         for (lbl, on, k) in [("Ay", month, Hit::CalView(true)), ("Gün", !month, Hit::CalView(false))] {
             let w = c.measure(lbl, &f.label) + si(18);
             x -= w;
@@ -116,124 +125,212 @@ pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     }
 }
 
-/// A dial: warm light inside, a faint ring and the part done in color.
-fn dial(c: &mut Canvas, cx: f32, cy: f32, r: f32, unit: f32, frac: Option<f32>, col: u32, glow: u32, ae: f32) {
-    c.radial(cx, cy + r * 0.25, r * 1.05, glow, 0.38 * ae);
-    c.arc(cx, cy, r, 2.0 * unit, 0.0, 1.0, WHITE, 0.10 * ae);
-    if let Some(fr) = frac {
-        c.arc(cx, cy, r, 2.4 * unit, 0.0, fr.clamp(0.0, 1.0), col, 0.95 * ae);
-    }
+/// Genel's big-clock settings, kept in the registry.
+pub(super) fn home_clock() -> bool {
+    state::reg_dword(state::KEY, w!("HomeClock")).unwrap_or(0) != 0
 }
 
-/// Genel: three dials, music, Claude and the focus timer.
+fn clock_font_ix() -> usize {
+    state::reg_dword(state::KEY, w!("ClockFont")).unwrap_or(0).min(4) as usize
+}
+
+fn clock_color_ix() -> usize {
+    state::reg_dword(state::KEY, w!("ClockColor")).unwrap_or(0).min(9) as usize
+}
+
+/// 0..1 of the size slider.
+fn clock_size() -> f32 {
+    state::reg_dword(state::KEY, w!("ClockSize")).unwrap_or(70).min(100) as f32 / 100.0
+}
+
+pub(super) fn set_clock_size(v: f32) {
+    state::set_reg_dword(state::KEY, w!("ClockSize"), (v.clamp(0.0, 1.0) * 100.0).round() as u32);
+}
+
+/// bold sans, narrow sans, serif, mono, handwriting
+const CLOCK_FACES: [(&str, i32); 5] = [
+    ("Segoe UI Variable Display", 700),
+    ("Bahnschrift Condensed", 600),
+    ("Georgia", 700),
+    ("Consolas", 700),
+    ("Segoe Script", 700),
+];
+/// nine colors and the album art's (the "wheel")
+const CLOCK_COLORS: [u32; 9] = [WHITE, 0xF48FB1, 0xFF7A6B, 0xF7B08C, 0xF5D76E, 0x81C995, 0x5ED4C8, 0x8AB4F8, 0xB69CFF];
+
+thread_local! {
+    static CLOCK_FONTS: RefCell<Vec<((usize, i32), std::rc::Rc<Font>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn clock_font(face: usize, px: i32) -> std::rc::Rc<Font> {
+    CLOCK_FONTS.with(|v| {
+        let mut v = v.borrow_mut();
+        if let Some((_, f)) = v.iter().find(|(k, _)| *k == (face, px)) {
+            return f.clone();
+        }
+        let (name, weight) = CLOCK_FACES[face];
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let f = std::rc::Rc::new(Font::new(px, weight, PCWSTR(wide.as_ptr())));
+        if v.len() > 12 {
+            v.remove(0);
+        }
+        v.push(((face, px), f.clone()));
+        f
+    })
+}
+
+/// Genel: Claude, the song and the focus timer side by side, each a colored
+/// card; or, picked from the header's clock, one big clock you can restyle.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn home(
-    c: &mut Canvas,
-    f: &Fonts,
-    hits: &mut Vec<(RECT, Hit)>,
-    dpi: u32,
-    a: Area,
-    ae: f32,
-    media: &Option<Media>,
-    cover: Option<&Cover>,
-    sessions: &[Session],
-    accent: u32,
-) {
+pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32, media: &Option<Media>, cover: Option<&Cover>, accent: u32) {
+    if home_clock() {
+        return big_clock(c, f, hits, dpi, a, ae, accent);
+    }
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
-    let gap = si(10);
-    let cw = (a.w() - gap * 2) / 3;
+    let gap = si(8);
+    let side = (a.w() as f32 * 0.25) as i32;
+    let mid = a.w() - side * 2 - gap * 2;
     let h = a.h();
-    for i in 0..3 {
-        let x = a.l + i * (cw + gap);
-        c.fill_rrect(x as f32, a.t as f32, cw as f32, h as f32, sf(20.0), WHITE, 0.04 * ae);
-        let (cx, cy) = (x + cw / 2, a.t + h / 2);
-        let r = (cw.min(h) / 2 - si(8)) as f32;
-        let ri = r as i32;
-        let top = cy - ri;
-        let lab_y = top + si(16);
-        match i {
-            0 => {
-                let frac = media.as_ref().filter(|m| m.end > 0).map(|m| position(m) as f32 / m.end as f32);
-                dial(c, cx as f32, cy as f32, r, sf(1.0), frac, lerp_color(accent, WHITE, 0.25), lerp_color(accent, EMBER, 0.5), ae);
-                match media {
-                    Some(m) => {
-                        let cs = si(30);
-                        draw_cover(c, cover, (cx - cs / 2) as f32, (lab_y - si(2)) as f32, cs as f32, sf(8.0), false, &f.icon, ae);
-                        let tw = ri * 2 - si(34);
-                        let ty = lab_y + cs + si(4);
-                        if c.measure(&m.title, &f.title) <= tw {
-                            c.text(cx - tw / 2, ty, tw, si(20), &m.title, &f.title, WHITE, ae, Align::Center);
-                        } else {
-                            scroll_text(c, cx - tw / 2, ty, tw, si(20), &m.title, &f.title, WHITE, ae, dpi);
-                        }
-                        c.text(cx - tw / 2, ty + si(18), tw, si(16), &m.artist, &f.small, WHITE, ae * 0.6, Align::Center);
-                        let g = if m.playing { ICON_PAUSE } else { ICON_PLAY };
-                        round_button(c, f, hits, cx, cy + ri - si(24), si(26), g, false, Hit::Media(Cmd::Toggle), ae);
-                    }
-                    None => {
-                        c.text(x, lab_y, cw, si(14), &upper("Müzik"), &f.caps, WHITE, ae * 0.55, Align::Center);
-                        c.text(x, cy - si(16), cw, si(32), ICON_MUSIC, &f.icon_big, WHITE, ae * 0.5, Align::Center);
-                        c.text(x, cy + si(16), cw, si(16), "Çalmıyor", &f.small, WHITE, ae * 0.5, Align::Center);
-                    }
-                }
-                hit(hits, x, a.t, cw, h, Hit::Tab(Tab::Music));
-            }
-            1 => {
-                let st = headline(sessions).or(sessions.first()).map(|s| s.state);
-                let col = match st {
-                    Some(CState::Working) => 0xE8916A,
-                    Some(CState::Permission) => 0xF29D2E,
-                    Some(CState::Done) => 0x6CCB5F,
-                    _ => SOFT,
-                };
-                let us = crate::usage::USAGE.lock().unwrap().clone();
-                let frac = us.ready.then_some(us.window_pct);
-                dial(c, cx as f32, cy as f32, r, sf(1.0), frac, col, EMBER, ae);
-                c.text(x, lab_y, cw, si(14), "CLAUDE", &f.caps, WHITE, ae * 0.55, Align::Center);
-                let big = if us.ready { format!("%{:.0}", us.window_pct * 100.0) } else { sessions.len().to_string() };
-                c.text(x, cy - si(30), cw, si(46), &big, &f.mid, WHITE, ae, Align::Center);
-                let sub = if us.ready { "5 saatlik limit" } else { "oturum" };
-                c.text(x, cy + si(10), cw, si(16), sub, &f.small, WHITE, ae * 0.55, Align::Center);
-                let line = match headline(sessions).or(sessions.first()) {
-                    Some(s) => match s.state {
-                        CState::Working => "Çalışıyor",
-                        CState::Permission => "İzin bekliyor",
-                        CState::Done => "Bitti",
-                        CState::Idle => "Boşta",
-                    },
-                    None if claude::hooks_installed() => "Boşta",
-                    None => "Bağlı değil",
-                };
-                let lw = c.measure(line, &f.label) + si(18);
-                let (lx, ly) = (cx - lw / 2, cy + ri - si(34));
-                c.fill_rrect(lx as f32, ly as f32, lw as f32, si(20) as f32, sf(10.0), col, 0.16 * ae);
-                c.text(lx, ly, lw, si(20), line, &f.label, col, ae, Align::Center);
-                hit(hits, x, a.t, cw, h, Hit::Tab(Tab::Claude));
-            }
-            _ => {
-                let tm = extras::TIMER.lock().unwrap();
-                let (active, running, rem, total) = (tm.active(), tm.running(), tm.remaining(), tm.total);
-                drop(tm);
-                let fm = UI.with(|u| u.borrow().focus_min);
-                let frac = (active && !total.is_zero()).then(|| 1.0 - rem.as_secs_f32() / total.as_secs_f32());
-                dial(c, cx as f32, cy as f32, r, sf(1.0), frac, SOFT, EMBER, ae);
-                c.text(x, lab_y, cw, si(14), &upper("Odak"), &f.caps, WHITE, ae * 0.55, Align::Center);
-                let big = if active { fmt_dur(rem + Duration::from_millis(999)) } else { format!("{fm}:00") };
-                c.text(x, cy - si(30), cw, si(46), &big, &f.mid, WHITE, ae, Align::Center);
-                let sub = if running {
-                    "Odaktasın"
-                } else if active {
-                    "Duraklatıldı"
-                } else {
-                    "Başlamaya hazır"
-                };
-                c.text(x, cy + si(10), cw, si(16), sub, &f.small, WHITE, ae * 0.55, Align::Center);
-                let (g, k) = if active { (if running { ICON_PAUSE } else { ICON_PLAY }, Hit::TimerToggle) } else { (ICON_PLAY, Hit::TimerStart(fm)) };
-                round_button(c, f, hits, cx, cy + ri - si(24), si(26), g, false, k, ae);
-                hit(hits, x, a.t, cw, h, Hit::Tab(Tab::Timer));
+    let r = sf(18.0);
+    let pad = si(12);
+
+    // ---- Claude: burnt orange
+    let x = a.l;
+    c.fill_rrect_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0xD9772F, 0x5A250C, ae);
+    c.radial((x + side / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xFFC27A, 0.30 * ae);
+    c.text(x + pad, a.t + si(10), side - pad * 2, si(14), "CLAUDE", &f.caps_bold, WHITE, ae * 0.8, Align::Left);
+    let jobs = claude::jobs_today();
+    c.text(x + pad, a.t + h - si(62), side - pad * 2, si(40), &jobs.to_string(), &f.mid, WHITE, ae, Align::Left);
+    c.text(x + pad, a.t + h - si(26), side - pad * 2, si(16), "bugünkü iş", &f.small, WHITE, ae * 0.75, Align::Left);
+    hit(hits, x, a.t, side, h, Hit::Tab(Tab::Claude));
+
+    // ---- the song: its art fills the card
+    let x = a.l + side + gap;
+    match cover {
+        Some(cv) => c.image_cover(cv, x as f32, a.t as f32, mid as f32, h as f32, r, ae),
+        None => c.fill_rrect_grad(x as f32, a.t as f32, mid as f32, h as f32, r, lerp_color(accent, WHITE, 0.1), lerp_color(accent, BLACK, 0.6), ae),
+    }
+    // darker toward the bottom so the title reads
+    let shade = (h as f32 * 0.6) as i32;
+    if cover.is_some() {
+        c.fade_v((x + si(2)) as f32, (a.t + h - shade) as f32, (mid - si(4)) as f32, (shade - si(14)) as f32, BLACK, 0.0, 0.5 * ae);
+    }
+    match media {
+        Some(m) => {
+            let bw = si(34);
+            let tw = mid - pad * 3 - bw;
+            scroll_text(c, x + pad, a.t + h - si(54), tw, si(30), &m.title, &f.hero, WHITE, ae, dpi);
+            scroll_text(c, x + pad, a.t + h - si(26), tw, si(16), &m.artist, &f.small, WHITE, ae * 0.8, dpi);
+            let g = if m.playing { ICON_PAUSE } else { ICON_PLAY };
+            round_button(c, f, hits, x + mid - pad - bw / 2, a.t + h - pad - bw / 2, bw, g, true, Hit::Media(Cmd::Toggle), ae);
+        }
+        None => {
+            c.text(x + pad, a.t + h - si(54), mid - pad * 2, si(30), "Sessiz", &f.hero, WHITE, ae * 0.9, Align::Left);
+            c.text(x + pad, a.t + h - si(26), mid - pad * 2, si(16), "Şu an bir şey çalmıyor", &f.small, WHITE, ae * 0.7, Align::Left);
+        }
+    }
+    hit(hits, x, a.t, mid, h, Hit::Tab(Tab::Music));
+
+    // ---- focus: indigo
+    let x = a.l + side + gap + mid + gap;
+    let tm = extras::TIMER.lock().unwrap();
+    let (active, running, rem) = (tm.active(), tm.running(), tm.remaining());
+    drop(tm);
+    let fm = UI.with(|u| u.borrow().focus_min);
+    c.fill_rrect_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0x5B45D6, 0x1B1546, ae);
+    c.radial((x + side * 2 / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xA996FF, 0.25 * ae);
+    c.text(x + pad, a.t + si(10), side - pad * 2, si(14), &upper("Odak"), &f.caps_bold, WHITE, ae * 0.8, Align::Left);
+    let big = if active { fmt_dur(rem + Duration::from_millis(999)) } else { format!("{fm}:00") };
+    c.text(x + pad, a.t + h - si(62), side - pad, si(40), &big, &f.mid, WHITE, ae, Align::Left);
+    let sub = if running {
+        "Odakta"
+    } else if active {
+        "Durdu"
+    } else {
+        "Hazır"
+    };
+    c.text(x + pad, a.t + h - si(26), side - pad * 2, si(16), sub, &f.small, WHITE, ae * 0.75, Align::Left);
+    let bw = si(26);
+    let (g, k) = if active { (if running { ICON_PAUSE } else { ICON_PLAY }, Hit::TimerToggle) } else { (ICON_PLAY, Hit::TimerStart(fm)) };
+    let (bx, by) = (x + side - pad - bw, a.t + h - pad - bw);
+    c.fill_rrect(bx as f32, by as f32, bw as f32, bw as f32, bw as f32 / 2.0, 0x8B78FF, ae);
+    c.text(bx, by, bw, bw, g, &f.small_icon, WHITE, ae, Align::Center);
+    hit(hits, bx, by, bw, bw, k);
+    hit(hits, x, a.t, side, h, Hit::Tab(Tab::Timer));
+}
+
+/// The big clock, and its editor: five typefaces, a size, ten colors.
+fn big_clock(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32, accent: u32) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let editing = UI.with(|u| u.borrow().clock_edit);
+    let lt = unsafe { GetLocalTime() };
+    let time = format!("{}:{:02}", lt.wHour, lt.wMinute);
+    let ci = clock_color_ix();
+    let col = if ci < CLOCK_COLORS.len() { CLOCK_COLORS[ci] } else { lerp_color(accent, WHITE, 0.2) };
+    let size = dragged(Hit::ClockSize).unwrap_or_else(clock_size);
+    let room = if editing { a.h() - si(64) } else { a.h() };
+    let px = (lerp(0.45, 1.05, size) * room as f32) as i32;
+    let font = clock_font(clock_font_ix(), px.max(si(20)));
+    c.text(a.l, a.t, a.w(), room, &time, &font, col, ae, Align::Center);
+    if !editing {
+        // a pencil and a way back to the cards, quietly in the corner
+        let d = si(26);
+        let x = a.r - d;
+        c.fill_rrect(x as f32, a.t as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.10 * ae);
+        c.text(x, a.t, d, d, "\u{E70F}", &f.small_icon, WHITE, ae * 0.8, Align::Center);
+        hit(hits, x, a.t, d, d, Hit::ClockEdit(true));
+        let x = x - d - si(6);
+        c.fill_rrect(x as f32, a.t as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.10 * ae);
+        c.text(x, a.t, d, d, "\u{E80A}", &f.small_icon, WHITE, ae * 0.8, Align::Center);
+        hit(hits, x, a.t, d, d, Hit::HomeClock(false));
+        return;
+    }
+    // ---- row 1: the typefaces, then the size
+    let y1 = a.b - si(58);
+    let (cw, ch) = (si(40), si(26));
+    let mut x = a.l;
+    let cur = clock_font_ix();
+    for k in 0..CLOCK_FACES.len() {
+        let on = k == cur;
+        c.fill_rrect(x as f32, y1 as f32, cw as f32, ch as f32, sf(8.0), WHITE, if on { 0.95 } else { 0.10 } * ae);
+        c.text(x, y1, cw, ch, "12", &clock_font(k, si(15)), if on { 0x101010 } else { WHITE }, ae, Align::Center);
+        hit(hits, x, y1, cw, ch, Hit::ClockFont(k as u8));
+        x += cw + si(6);
+    }
+    let sx = x + si(16);
+    let sw = a.r - sx;
+    slider(c, sx, y1, sw, ch, size, WHITE, ae, sf(1.0));
+    hit(hits, sx - si(4), y1, sw + si(8), ch, Hit::ClockSize);
+    // ---- row 2: the colors, then Uygulamalar / Bitti
+    let y2 = a.b - si(24);
+    let d = si(18);
+    let mut x = a.l + si(4);
+    for k in 0..=CLOCK_COLORS.len() {
+        let on = k == ci;
+        let (cx, cy) = (x as f32 + d as f32 / 2.0, y2 as f32 + d as f32 / 2.0);
+        if k < CLOCK_COLORS.len() {
+            c.fill_rrect(x as f32, y2 as f32, d as f32, d as f32, d as f32 / 2.0, CLOCK_COLORS[k], ae);
+        } else {
+            // the wheel: the album art's color, drawn as a little rainbow
+            let hues = [0xFF6B6B, 0xF5D76E, 0x81C995, 0x5ED4C8, 0x8AB4F8, 0xB69CFF];
+            for (j, hcol) in hues.iter().enumerate() {
+                c.arc(cx, cy, d as f32 * 0.32, d as f32 * 0.36, j as f32 / 6.0, (j + 1) as f32 / 6.0, *hcol, ae);
             }
         }
+        if on {
+            c.arc(cx, cy, d as f32 / 2.0 + sf(3.0), sf(1.5), 0.0, 1.0, WHITE, ae);
+        }
+        hit(hits, x - si(2), y2 - si(2), d + si(4), d + si(4), Hit::ClockColor(k as u8));
+        x += d + si(9);
+    }
+    let mut bx = a.r;
+    for (lbl, primary, k) in [("Bitti", true, Hit::ClockEdit(false)), ("Uygulamalar", false, Hit::HomeClock(false))] {
+        let w = c.measure(lbl, &f.title) + si(26);
+        bx -= w;
+        button(c, f, hits, bx, y2 - si(5), w, si(28), lbl, primary, k, ae);
+        bx -= si(8);
     }
 }
 
@@ -244,15 +341,21 @@ pub(super) fn music(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     let sf = |v: f32| v * dpi as f32 / 96.0;
     // the art: from the island's top-left corner down to the content's bottom
     let s = a.b as f32;
+    if media.is_none() {
+        c.text(a.l, a.t + si(20), a.w(), si(30), "Şu an bir şey çalmıyor", &f.hero, WHITE, ae * 0.85, Align::Left);
+        c.text(a.l, a.t + si(54), a.w(), si(18), "Spotify ya da tarayıcıda bir şey aç; burada görünür.", &f.sub, WHITE, ae * 0.5, Align::Left);
+        return;
+    }
     match cover {
         Some(cv) => c.image(cv, ex as f32, 0.0, s, 0.0, ae),
         None => {
             c.fill_rrect_grad(ex as f32, 0.0, s, s, 0.0, lerp_color(accent, WHITE, 0.15), lerp_color(accent, BLACK, 0.55), ae);
-            c.text(ex, 0, s as i32, s as i32, ICON_MUSIC, &f.sym_big, WHITE, ae * 0.5, Align::Center);
+            c.text(ex, 0, s as i32, s as i32, ICON_MUSIC, &f.icon_big, WHITE, ae * 0.5, Align::Center);
         }
     }
     // fade it out to the right and a little under the status line
-    c.fade_h(ex as f32 + s * 0.42, 0.0, s * 0.58 + 1.0, s, BLACK, 0.0, ae);
+    let bg = cover.map_or(BLACK, |cv| tint_of(cv).0);
+    c.fade_h(ex as f32 + s * 0.42, 0.0, s * 0.58 + 1.0, s, bg, 0.0, ae);
     c.fade_h(ex as f32, 0.0, s * 0.42 + 1.0, si(28) as f32, BLACK, 0.35 * ae, 0.35 * ae);
 
     let rx = ex + (s * 0.86) as i32;
@@ -491,8 +594,6 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
             } else {
                 format!("{} gün sonra", (until + 1439) / 1440)
             };
-            c.text(a.l, a.t - si(2), a.w() / 2, si(16), &upper(&format!("Sıradaki · {when}")), &f.caps, WHITE, ae * 0.55, Align::Left);
-            scroll_text(c, a.l, a.t + si(16), a.w() - si(150), si(32), &n.title, &f.hero, WHITE, ae, dpi);
             let day = match n.day - today {
                 0 => "Bugün".to_string(),
                 1 => "Yarın".to_string(),
@@ -501,9 +602,10 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
                     format!("{d} {}", crate::i18n::month_full((m - 1) as usize))
                 }
             };
+            c.text(a.l, a.t - si(2), a.w() - si(150), si(16), &upper(&format!("Sıradaki · {day} · {when}")), &f.caps, WHITE, ae * 0.55, Align::Left);
+            scroll_text(c, a.l, a.t + si(16), a.w() - si(150), si(32), &n.title, &f.hero, WHITE, ae, dpi);
             let tm = n.min.map_or("Tüm gün".to_string(), |m| format!("{:02}:{:02}", m / 60, m % 60));
-            c.text(a.r - si(160), a.t - si(2), si(160), si(16), &upper(&day), &f.caps, WHITE, ae * 0.55, Align::Right);
-            c.text(a.r - si(200), a.t + si(12), si(200), si(44), &tm, &f.mid, WHITE, ae, Align::Right);
+            c.text(a.r - si(200), a.t + si(22), si(200), si(44), &tm, &f.mid, WHITE, ae, Align::Right);
         }
         None => {
             let msg = if loading { "Takvim alınıyor…" } else { "Yaklaşan etkinlik yok" };
@@ -512,11 +614,30 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
         }
     }
 
+    // Gün / Ay and +, top right
+    {
+        let sh = si(22);
+        let mut x = a.r - sh;
+        c.fill_rrect(x as f32, (a.t - si(6)) as f32, sh as f32, sh as f32, sh as f32 / 2.0, WHITE, ae);
+        c.text(x, a.t - si(6), sh, sh, "\u{E710}", &f.small_icon, 0x101010, ae, Align::Center);
+        hit(hits, x, a.t - si(6), sh, sh, Hit::CalAdd);
+        x -= si(6);
+        for (lbl, on, k) in [("Ay", false, Hit::CalView(true)), ("Gün", true, Hit::CalView(false))] {
+            let w = c.measure(lbl, &f.label) + si(20);
+            x -= w;
+            c.fill_rrect(x as f32, (a.t - si(6)) as f32, w as f32, sh as f32, sh as f32 / 2.0, WHITE, if on { 0.95 } else { 0.1 } * ae);
+            c.text(x, a.t - si(6), w, sh, lbl, &f.label, if on { 0x101010 } else { WHITE }, ae, Align::Center);
+            hit(hits, x, a.t - si(6), w, sh, k);
+            x -= si(4);
+        }
+    }
+
     // ---- today's line: 08:00 to midnight (earlier if something starts before)
     let todays: Vec<&extras::Event> = evs.iter().filter(|e| e.day == today && e.min.is_some()).collect();
     let first = todays.iter().filter_map(|e| e.min).min().unwrap_or(8 * 60).min(now).min(8 * 60);
+    let last = todays.iter().filter_map(|e| e.min).max().map_or(20 * 60, |m| m + 60).max(now + 30).max(20 * 60);
     let h0 = (first / 60).clamp(0, 20);
-    let h1 = 24;
+    let h1 = ((last + 59) / 60).clamp(h0 + 4, 24);
     let span = ((h1 - h0) * 60) as f32;
     let ly = a.b - si(32);
     let xm = |m: i32| a.l as f32 + (m - h0 * 60) as f32 / span * a.w() as f32;
@@ -550,5 +671,355 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
         let x = xm(now);
         c.fill_rrect(x - sf(0.8), (ly - si(16)) as f32, sf(1.6), si(32) as f32, sf(0.8), SOFT, ae);
     }
-    let _ = hits;
+}
+
+
+/// The two colors of the song: its right edge (where the art meets the
+/// island), darkened, and a deeper one for the far side.
+fn tint_of(cv: &Cover) -> (u32, u32) {
+    let n = cv.n;
+    let (mut r, mut g, mut b, mut k) = (0u32, 0u32, 0u32, 0u32);
+    for y in (0..n).step_by((n / 32).max(1)) {
+        let p = cv.px[y * n + n - 1 - n / 16];
+        let a = (p >> 24) & 255;
+        if a < 16 {
+            continue;
+        }
+        // premultiplied: back to the plain color
+        r += ((p >> 16) & 255) * 255 / a;
+        g += ((p >> 8) & 255) * 255 / a;
+        b += (p & 255) * 255 / a;
+        k += 1;
+    }
+    if k == 0 {
+        return (lerp_color(cv.accent, BLACK, 0.5), lerp_color(cv.accent, BLACK, 0.85));
+    }
+    let edge = ((r / k).min(255) << 16) | ((g / k).min(255) << 8) | (b / k).min(255);
+    (lerp_color(edge, BLACK, 0.45), lerp_color(edge, BLACK, 0.82))
+}
+
+/// Behind everything: Müzik's island takes the song's colors, Odak glows
+/// violet from below while it runs. `shape` is the island's rounded body.
+pub(super) fn backdrop(c: &mut Canvas, dpi: u32, shape: (f32, f32, f32, f32, f32), music: f32, focus: f32, cover: Option<&Cover>) {
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let (x, y, w, h, r) = shape;
+    if music > 0.0 {
+        if let Some(cv) = cover {
+            let (c1, c2) = tint_of(cv);
+            c.fill_rrect_grad(x, y, w, h, r, c1, c2, music);
+        }
+    }
+    if focus > 0.0 && extras::TIMER.lock().unwrap().running() {
+        c.radial(x + w / 2.0, y + h + sf(30.0), w * 0.42, 0x5B45D6, 0.55 * focus);
+    }
+}
+
+pub(super) fn open_url(url: &str) {
+    let u = windows::core::HSTRING::from(url);
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &u, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// m:ss, or h:mm:ss past the hour.
+fn clock_of(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Claude: Nova and the time on the left, the request and its latest edit
+/// (red and green lines) on the right, the four steps below.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn claude(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32, sessions: &[Session], md: Mood) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let Some(s) = headline(sessions).or(sessions.first()) else { return };
+    let (label, col) = match s.state {
+        CState::Permission => ("İzin bekliyor", 0xF29D2E),
+        CState::Done => ("Bitti", 0x6CCB5F),
+        CState::Idle => ("Boşta", 0x9A9A9A),
+        CState::Working => (["Okuyor", "Düzenliyor", "Test ediyor", "Bitiriyor"][s.phase.min(3) as usize], 0x6CCB5F),
+    };
+    // ---- left: Nova with a warm light, the time spent, the step
+    let lw = si(120);
+    let cx = a.l + lw / 2;
+    if s.state == CState::Working || s.state == CState::Permission {
+        c.radial(cx as f32, (a.t + si(34)) as f32, sf(64.0), 0xE8743B, 0.45 * ae);
+    }
+    draw_face(c, cx as f32, (a.t + si(32)) as f32, sf(3.4), md, ae, f);
+    hit(hits, cx - si(40), a.t, si(80), si(64), Hit::Face);
+    let spent = match s.state {
+        CState::Working | CState::Permission => s.prompt_at.elapsed(),
+        _ => s.since.saturating_duration_since(s.prompt_at),
+    };
+    c.text(a.l, a.t + si(64), lw, si(36), &clock_of(spent), &f.mid, WHITE, ae, Align::Center);
+    let lab = upper(label);
+    let tw = c.measure(&lab, &f.caps_bold);
+    let lx = cx - (tw + si(12)) / 2;
+    c.fill_rrect(lx as f32, (a.t + si(108)) as f32, sf(6.0), sf(6.0), sf(3.0), col, ae);
+    c.text(lx + si(12), a.t + si(102), tw + 2, si(18), &lab, &f.caps_bold, WHITE, ae * 0.85, Align::Left);
+
+    // ---- right: the request, then the diff
+    let rx = a.l + lw + si(16);
+    let rw = a.r - rx;
+    let title = if s.prompt.is_empty() { s.project.clone() } else { s.prompt.clone() };
+    scroll_text(c, rx, a.t - si(4), rw, si(24), &title, &f.title_big, WHITE, ae, dpi);
+    let py = a.t + si(24);
+    let ph = a.b - si(30) - py;
+    c.fill_rrect(rx as f32, py as f32, rw as f32, ph as f32, sf(10.0), WHITE, 0.05 * ae);
+    let ip = si(10);
+    match &s.diff {
+        Some(d) => {
+            c.text(rx + ip, py + si(5), rw / 2, si(16), &upper(&d.file), &f.caps, WHITE, ae * 0.6, Align::Left);
+            let plus = format!("+{}", d.plus);
+            let minus = format!("-{}", d.minus);
+            let mw = c.measure(&minus, &f.caps_bold);
+            c.text(rx + rw - ip - mw, py + si(5), mw + 2, si(16), &minus, &f.caps_bold, 0xFF7B72, ae, Align::Left);
+            let pw = c.measure(&plus, &f.caps_bold);
+            c.text(rx + rw - ip - mw - si(8) - pw, py + si(5), pw + 2, si(16), &plus, &f.caps_bold, 0x56D364, ae, Align::Left);
+            let lh = si(18);
+            let rows = ((ph - si(26)) / lh).max(1) as usize;
+            for (k, (add, line)) in d.lines.iter().take(rows).enumerate() {
+                let y = py + si(24) + k as i32 * lh;
+                let (bg, fg) = if *add { (0x2EA043, 0x9BE9A8) } else { (0xDA3633, 0xFFA198) };
+                c.fill_rrect((rx + si(4)) as f32, y as f32, (rw - si(8)) as f32, (lh - si(2)) as f32, sf(4.0), bg, 0.16 * ae);
+                c.text(rx + ip, y, si(12), lh - si(2), if *add { "+" } else { "-" }, &f.mono, fg, ae, Align::Left);
+                c.text(rx + ip + si(14), y, rw - ip * 2 - si(14), lh - si(2), line.trim_start(), &f.mono, fg, ae, Align::Left);
+            }
+        }
+        None => {
+            c.text(rx + ip, py + si(5), rw - ip * 2, si(16), &upper(&s.project), &f.caps, WHITE, ae * 0.6, Align::Left);
+            let lh = si(19);
+            let lines: Vec<&String> = s.recent.iter().rev().take(((ph - si(26)) / lh).max(1) as usize).collect();
+            for (k, l) in lines.iter().rev().enumerate() {
+                let newest = k + 1 == lines.len();
+                let y = py + si(24) + k as i32 * lh;
+                c.text(rx + ip, y, si(14), lh, "›", &f.mono, if newest { SOFT } else { WHITE }, ae * 0.8, Align::Left);
+                scroll_text(c, rx + ip + si(14), y, rw - ip * 2 - si(14), lh, l, &f.mono, WHITE, ae * if newest { 0.95 } else { 0.55 }, dpi);
+            }
+            if lines.is_empty() {
+                c.text(rx + ip, py + si(26), rw - ip * 2, lh, &s.detail, &f.mono, WHITE, ae * 0.7, Align::Left);
+            }
+        }
+    }
+    // ---- the four steps
+    let sy = a.b - si(22);
+    let steps = ["Oku", "Düzenle", "Test", "Bitti"];
+    let gap = si(8);
+    let sw = (rw - gap * 3) / 4;
+    for (k, name) in steps.iter().enumerate() {
+        let x = rx + k as i32 * (sw + gap);
+        let reached = s.state == CState::Done || ((k as u8) <= s.phase && s.state != CState::Idle);
+        let current = k as u8 == s.phase && s.state == CState::Working;
+        c.fill_rrect(x as f32, sy as f32, sw as f32, sf(3.0), sf(1.5), if reached { WHITE } else { WHITE }, if reached { 0.9 } else { 0.15 } * ae);
+        c.text(x, sy + si(5), sw, si(16), &upper(name), &f.caps, WHITE, ae * if current { 1.0 } else if reached { 0.7 } else { 0.35 }, Align::Left);
+    }
+}
+
+/// How long ago, short: "ŞİMDİ", "2 DK", "3 SA".
+fn ago(d: Duration) -> String {
+    let m = d.as_secs() / 60;
+    if m < 1 {
+        "Şimdi".into()
+    } else if m < 60 {
+        format!("{m} dk")
+    } else if m < 1440 {
+        format!("{} sa", m / 60)
+    } else {
+        format!("{} gün", m / 1440)
+    }
+}
+
+/// Pano: what was copied, labeled by kind (color, text, code, link, picture).
+pub(super) fn clips(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let clips = extras::CLIPS.lock().unwrap().clone();
+    if clips.is_empty() {
+        c.text(a.l, a.t + si(20), a.w(), si(28), "Henüz bir şey kopyalanmadı", &f.hero, WHITE, ae * 0.85, Align::Left);
+        c.text(a.l, a.t + si(54), a.w(), si(18), "Kopyaladığın yazılar ve resimler burada birikir; tıklayınca yeniden kopyalanır.", &f.sub, WHITE, ae * 0.5, Align::Left);
+        c.text(a.l, a.t + si(72), a.w(), si(18), "Yalnız bellekte tutulur, şifre yöneticilerininkiler alınmaz.", &f.sub, WHITE, ae * 0.5, Align::Left);
+        return;
+    }
+    let rh = si(32);
+    let per = (a.h() / rh).max(1) as usize;
+    let start = UI.with(|u| u.borrow().list_scroll).min(clips.len().saturating_sub(per));
+    let flash = UI.with(|u| u.borrow().copied_at.filter(|c| c.1.elapsed() < Duration::from_millis(1500)).map(|c| c.0));
+    UI.with(|u| u.borrow_mut().list_len = clips.len().saturating_sub(per));
+    let kw = si(92);
+    let right = si(96);
+    for (i, clip) in clips.iter().enumerate().skip(start).take(per) {
+        let y = a.t + (i - start) as i32 * rh;
+        let h = rh - si(4);
+        if i > start {
+            c.fill_rrect(a.l as f32, (y - si(2)) as f32, a.w() as f32, 1.0, 0.0, WHITE, 0.06 * ae);
+        }
+        let tx = a.l + kw;
+        let tw = a.w() - kw - right;
+        let kind = match clip {
+            extras::Clip::Text(t) => {
+                let one: String = t.chars().take(300).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+                match extras::clip_kind(t) {
+                    1 => {
+                        let hex = t.trim().trim_start_matches('#');
+                        let full: String = if hex.len() == 3 { hex.chars().flat_map(|ch| [ch, ch]).collect() } else { hex.to_string() };
+                        let col = u32::from_str_radix(&full, 16).unwrap_or(0);
+                        let d = si(14);
+                        c.fill_rrect(tx as f32, (y + (h - d) / 2) as f32, d as f32, d as f32, sf(4.0), col, ae);
+                        c.text(tx + d + si(10), y, tw - d - si(10), h, &upper(t.trim()), &f.mono, WHITE, ae, Align::Left);
+                        "Renk"
+                    }
+                    2 => {
+                        c.text(tx, y, tw, h, &one, &f.body, 0x8AB4F8, ae, Align::Left);
+                        "Bağlantı"
+                    }
+                    3 => {
+                        c.text(tx, y, tw, h, &one, &f.mono, WHITE, ae * 0.92, Align::Left);
+                        "Kod"
+                    }
+                    _ => {
+                        c.text(tx, y, tw, h, &one, &f.body, WHITE, ae * 0.92, Align::Left);
+                        "Metin"
+                    }
+                }
+            }
+            extras::Clip::Image(img) => {
+                let ts = h - si(4);
+                c.image(&img.thumb, tx as f32, (y + si(2)) as f32, ts as f32, sf(4.0), ae);
+                c.text(tx + ts + si(10), y, tw - ts - si(10), h, &format!("{}×{}", img.w, img.h), &f.body, WHITE, ae * 0.9, Align::Left);
+                "Resim"
+            }
+        };
+        c.text(a.l, y, kw - si(8), h, &upper(kind), &f.caps, WHITE, ae * 0.5, Align::Left);
+        // right: copied just now, or how long ago
+        let (lbl, col, al) = if flash == Some(i) || (i == 0 && flash.is_some()) {
+            ("Kopyalandı".to_string(), 0x56D364, 1.0)
+        } else {
+            (extras::clip_age(clip).map_or(String::new(), ago), WHITE, 0.45)
+        };
+        let xw = si(24);
+        c.text(a.r - right, y, right - xw - si(6), h, &upper(&lbl), &f.caps, col, ae * al, Align::Right);
+        c.text(a.r - xw, y, xw, h, ICON_CLEAR, &f.small_icon, WHITE, ae * 0.35, Align::Center);
+        hit(hits, a.r - xw, y, xw, h, Hit::ClipDel(i));
+        hit(hits, a.l, y, a.w() - xw, h, Hit::Copy(i));
+    }
+}
+
+/// Raf: files dropped on the island, as tiles. Click opens, × forgets.
+pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let files = crate::shelf::all();
+    if files.is_empty() {
+        let d = si(54);
+        let x = a.l + si(6);
+        let y = a.t + (a.h() - d) / 2 - si(6);
+        c.stroke_rrect(x as f32, y as f32, d as f32, d as f32, sf(14.0), sf(1.5), WHITE, 0.3 * ae);
+        c.text(x, y, d, d, "\u{E7B8}", &f.icon_big, WHITE, ae * 0.7, Align::Center);
+        let tx = x + d + si(18);
+        c.text(tx, y - si(4), a.r - tx, si(30), "Dosyaları adaya sürükle", &f.hero, WHITE, ae, Align::Left);
+        c.text(tx, y + si(28), a.r - tx, si(18), "Rafta dururlar; tıklayınca açılırlar. Dosyalar yerinde kalır.", &f.sub, WHITE, ae * 0.55, Align::Left);
+        return;
+    }
+    // header: how many, and a way to empty it
+    let label = upper(&format!("Raf · {} dosya", files.len()));
+    c.text(a.l, a.t - si(4), a.w() / 2, si(18), &label, &f.caps, WHITE, ae * 0.55, Align::Left);
+    let cw = c.measure("Temizle", &f.label) + si(18);
+    let (bx, by) = (a.r - cw, a.t - si(5));
+    c.fill_rrect(bx as f32, by as f32, cw as f32, si(20) as f32, sf(10.0), WHITE, 0.10 * ae);
+    c.text(bx, by, cw, si(20), "Temizle", &f.label, WHITE, ae * 0.85, Align::Center);
+    hit(hits, bx, by, cw, si(20), Hit::ShelfClear);
+
+    let top = a.t + si(22);
+    let gap = si(8);
+    let cols = 4;
+    let tw = (a.w() - gap * (cols - 1)) / cols;
+    let th = (a.b - top - gap) / 2;
+    let per = (cols * 2) as usize;
+    let start = (UI.with(|u| u.borrow().list_scroll) * cols as usize).min(files.len().saturating_sub(1) / cols as usize * cols as usize);
+    UI.with(|u| u.borrow_mut().list_len = files.len().saturating_sub(per).div_ceil(cols as usize));
+    for (i, p) in files.iter().enumerate().skip(start).take(per) {
+        let k = (i - start) as i32;
+        let (x, y) = (a.l + (k % cols) * (tw + gap), top + (k / cols) * (th + gap));
+        let gone = !p.exists();
+        c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, 0.06 * ae);
+        let ic = si(30);
+        c.fill_rrect((x + si(8)) as f32, (y + (th - ic) / 2) as f32, ic as f32, ic as f32, sf(8.0), WHITE, 0.08 * ae);
+        c.text(x + si(8), y + (th - ic) / 2, ic, ic, crate::shelf::glyph(p), &f.icon, WHITE, ae * if gone { 0.35 } else { 0.9 }, Align::Center);
+        let nx = x + si(8) + ic + si(8);
+        let nw = x + tw - si(24) - nx;
+        scroll_text(c, nx, y + th / 2 - si(17), nw, si(18), &crate::shelf::name(p), &f.label, WHITE, ae * if gone { 0.4 } else { 1.0 }, dpi);
+        c.text(nx, y + th / 2 + si(1), nw, si(16), &upper(&crate::shelf::size(p)), &f.caps, if gone { 0xFF8A80 } else { WHITE }, ae * 0.5, Align::Left);
+        let xw = si(20);
+        c.text(x + tw - xw - si(2), y + si(2), xw, xw, ICON_CLEAR, &f.small_icon, WHITE, ae * 0.4, Align::Center);
+        hit(hits, x + tw - xw - si(4), y, xw + si(4), xw + si(4), Hit::ShelfDel(i));
+        // the folder button at the bottom-right corner
+        c.text(x + tw - xw - si(2), y + th - xw - si(2), xw, xw, "\u{E838}", &f.small_icon, WHITE, ae * 0.4, Align::Center);
+        hit(hits, x + tw - xw - si(4), y + th - xw - si(4), xw + si(4), xw + si(4), Hit::ShelfReveal(i));
+        hit(hits, x, y, tw, th, Hit::ShelfOpen(i));
+    }
+}
+
+/// An on/off switch, iOS style, at (x, y).
+fn switch(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, ae: f32) {
+    let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
+    c.fill_rrect(xf, yf, wf, hf, hf / 2.0, WHITE, if on { 0.95 } else { 0.16 } * ae);
+    let k = hf - 4.0;
+    let kx = if on { xf + wf - k - 2.0 } else { xf + 2.0 };
+    c.fill_rrect(kx, yf + 2.0, k, k, k / 2.0, if on { 0x101010 } else { WHITE }, ae);
+}
+
+/// Modlar: the profiles on the left, the picked one's length and switches on the right.
+pub(super) fn modes(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32) {
+    use crate::modes as md;
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let sel = md::selected();
+    let running = md::active();
+    // ---- the list
+    let lw = si(140);
+    let rh = a.h() / 4;
+    for i in 0..4 {
+        let y = a.t + i as i32 * rh;
+        if i == sel {
+            c.fill_rrect(a.l as f32, y as f32, lw as f32, (rh - si(4)) as f32, sf(10.0), WHITE, 0.10 * ae);
+        }
+        c.text(a.l + si(8), y, si(22), rh - si(4), md::GLYPHS[i], &f.small_icon, WHITE, ae * if i == sel { 1.0 } else { 0.6 }, Align::Center);
+        c.text(a.l + si(36), y, lw - si(60), rh - si(4), md::NAMES[i], &f.title, WHITE, ae * if i == sel { 1.0 } else { 0.7 }, Align::Left);
+        if running == Some(i) {
+            c.fill_rrect((a.l + lw - si(16)) as f32, (y + (rh - si(4)) / 2 - si(3)) as f32, sf(6.0), sf(6.0), sf(3.0), 0x56D364, ae);
+        }
+        hit(hits, a.l, y, lw, rh - si(4), Hit::ModeSel(i));
+    }
+    // ---- the picked profile
+    let rx = a.l + lw + si(22);
+    let rw = a.r - rx;
+    let tm = extras::TIMER.lock().unwrap();
+    let (active, rem) = (tm.active(), tm.remaining());
+    drop(tm);
+    let big = match (running == Some(sel), md::MINUTES[sel]) {
+        (true, m) if m > 0 && active => fmt_dur(rem + Duration::from_millis(999)),
+        (_, 0) => "Süresiz".to_string(),
+        (_, m) => format!("{m}:00"),
+    };
+    c.text(rx, a.t - si(6), rw - si(120), si(44), &big, &f.mid, WHITE, ae, Align::Left);
+    let (lbl, k) = if running == Some(sel) { ("Bitir", Hit::ModeEnd) } else { ("Başlat", Hit::ModeStart) };
+    let bw = c.measure(lbl, &f.title) + si(34);
+    button(c, f, hits, a.r - bw, a.t, bw, si(30), lbl, true, k, ae);
+    let flags = md::flags(sel);
+    let sy0 = a.t + si(46);
+    let srh = (a.b - sy0) / 3;
+    for (j, (bit, glyph, name)) in md::SWITCHES.iter().enumerate() {
+        let y = sy0 + j as i32 * srh;
+        let font = if *glyph == "\u{2733}" { &f.sym } else { &f.small_icon };
+        c.text(rx, y, si(18), srh, glyph, font, WHITE, ae * 0.7, Align::Center);
+        c.text(rx + si(28), y, rw - si(80), srh, name, &f.body, WHITE, ae * 0.92, Align::Left);
+        let (sw, sh) = (si(38), si(22));
+        switch(c, a.r - sw, y + (srh - sh) / 2, sw, sh, flags & bit != 0, ae);
+        hit(hits, rx, y, rw, srh, Hit::ModeSwitch(*bit));
+    }
 }
