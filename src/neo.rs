@@ -208,10 +208,13 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     let r = sf(18.0);
     let pad = si(12);
 
+    // on glass the cards are tinted glass: their glows are fainter too
+    let glass = c.glass.is_some();
+    let gk = if glass { 0.45 } else { 1.0 };
     // ---- Claude: burnt orange
     let x = a.l;
     c.surface_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0xD9772F, 0x5A250C, ae);
-    c.radial((x + side / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xFFC27A, 0.30 * ae);
+    c.radial((x + side / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xFFC27A, 0.30 * gk * ae);
     c.text(x + pad, a.t + si(10), side - pad * 2, si(14), "CLAUDE", &f.caps_bold, WHITE, ae * 0.8, Align::Left);
     let jobs = claude::jobs_today();
     c.text(x + pad, a.t + h - si(62), side - pad * 2, si(40), &jobs.to_string(), &f.mid, WHITE, ae, Align::Left);
@@ -221,13 +224,18 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     // ---- the song: its art fills the card
     let x = a.l + side + gap;
     match cover {
+        Some(cv) if glass => {
+            // a slab of glass with the art sunk into it, fading out at the rim
+            c.surface(x as f32, a.t as f32, mid as f32, h as f32, r, WHITE, ae);
+            c.image_cover_soft(cv, x as f32, a.t as f32, mid as f32, h as f32, r, 0.8 * ae, sf(26.0));
+        }
         Some(cv) => c.image_cover(cv, x as f32, a.t as f32, mid as f32, h as f32, r, ae),
         None => c.surface_grad(x as f32, a.t as f32, mid as f32, h as f32, r, lerp_color(accent, WHITE, 0.1), lerp_color(accent, BLACK, 0.6), ae),
     }
     // darker toward the bottom so the title reads
     let shade = (h as f32 * 0.6) as i32;
     if cover.is_some() {
-        c.fade_v((x + si(2)) as f32, (a.t + h - shade) as f32, (mid - si(4)) as f32, (shade - si(14)) as f32, BLACK, 0.0, 0.5 * ae);
+        c.fade_v((x + si(2)) as f32, (a.t + h - shade) as f32, (mid - si(4)) as f32, (shade - si(14)) as f32, BLACK, 0.0, if glass { 0.4 } else { 0.5 } * ae);
     }
     match media {
         Some(m) => {
@@ -252,7 +260,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     drop(tm);
     let fm = UI.with(|u| u.borrow().focus_min);
     c.surface_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0x5B45D6, 0x1B1546, ae);
-    c.radial((x + side * 2 / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xA996FF, 0.25 * ae);
+    c.radial((x + side * 2 / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xA996FF, 0.25 * gk * ae);
     c.text(x + pad, a.t + si(10), side - pad * 2, si(14), &upper("Odak"), &f.caps_bold, WHITE, ae * 0.8, Align::Left);
     let big = if active { fmt_dur(rem + Duration::from_millis(999)) } else { format!("{fm}:00") };
     c.text(x + pad, a.t + h - si(62), side - pad, si(40), &big, &f.mid, WHITE, ae, Align::Left);
@@ -364,7 +372,8 @@ pub(super) fn music(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
         return;
     }
     match cover {
-        Some(cv) => c.image_fade(cv, ex as f32, 0.0, s, 0.0, ae, 0.35),
+        // fades out at the top, the sides and the bottom, most to the right
+        Some(cv) => c.image_fade(cv, ex as f32, 0.0, s, 0.0, ae, [0.18, 0.32, 0.65, 0.18]),
         None => {
             c.fill_rrect_grad(ex as f32, 0.0, s, s, 0.0, lerp_color(accent, WHITE, 0.15), lerp_color(accent, BLACK, 0.55), ae);
             c.text(ex, 0, s as i32, s as i32, ICON_MUSIC, &f.icon_big, WHITE, ae * 0.5, Align::Center);
@@ -375,7 +384,7 @@ pub(super) fn music(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     let sh = si(42);
     for row in 0..sh {
         let k = 1.0 - row as f32 / sh as f32;
-        c.fade_h(ex as f32, row as f32, s * 0.6, 1.0, BLACK, 0.62 * ae * k * k, 0.0);
+        c.fade_h(ex as f32, row as f32, s * 0.6, 1.0, BLACK, 0.35 * ae * k * k, 0.0);
     }
 
     let rx = ex + (s * 0.86) as i32;

@@ -270,13 +270,14 @@ impl Canvas {
 
     /// Square image `img` scaled into an `s`×`s` rounded square at (x, y).
     pub fn image(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32) {
-        self.image_fade(img, x, y, s, r, a, 1.0);
+        self.image_fade(img, x, y, s, r, a, [0.0; 4]);
     }
 
-    /// Like `image`, but from `from` (a fraction of its width) on it fades
-    /// out to the right, so whatever is behind shows through.
+    /// Like `image`, but it fades out toward its edges, so whatever is
+    /// behind shows through: `e` is how far in from the left, top, right and
+    /// bottom edge the fade reaches, as a fraction of its size.
     #[allow(clippy::too_many_arguments)]
-    pub fn image_fade(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32, from: f32) {
+    pub fn image_fade(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32, e: [f32; 4]) {
         let n = img.n;
         let nf = n as f32;
         let scale = nf / s;
@@ -302,11 +303,9 @@ impl Canvas {
             }
             out
         };
-        let x0 = x + s * from;
-        let span = (s - s * from).max(1.0);
         self.each(x, y, s, s, r, 1.0, |p, d, qx, qy| {
-            let t = ((qx as f32 + 0.5 - x0) / span).clamp(0.0, 1.0);
-            let ramp = 1.0 - t * t * (3.0 - 2.0 * t);
+            let (fx, fy) = (qx as f32 + 0.5, qy as f32 + 0.5);
+            let ramp = edge_ramp(fx - x, s * e[0]) * edge_ramp(fy - y, s * e[1]) * edge_ramp(x + s - fx, s * e[2]) * edge_ramp(y + s - fy, s * e[3]);
             let cov = a * ramp * (0.5 - d).clamp(0.0, 1.0);
             if cov <= 0.0 {
                 return;
@@ -446,12 +445,12 @@ impl Canvas {
         // how much it shows: the same fade as the plain fill would have
         let k = (a * 6.0).min(1.0);
         let bevel = (w.min(h) * 0.24).clamp(2.0 * g.unit, 11.0 * g.unit);
-        self.liquid_glass(x, y, w, h, r, &g.bd, g.ox, g.oy, bevel, bevel * 2.2, g.veil * 0.7, k);
+        self.liquid_glass(x, y, w, h, r, &g.bd, g.ox, g.oy, bevel, bevel * 2.2, g.veil * 0.5, k);
         if c == 0xFFFFFF {
             self.fill_rrect(x, y, w, h, r, c, 0.05 * k);
         } else {
-            // colored glass
-            self.fill_rrect(x, y, w, h, r, c, 0.42 * k);
+            // colored glass: a light tint, the screen still shows through
+            self.fill_rrect(x, y, w, h, r, c, 0.22 * k);
         }
     }
 
@@ -463,7 +462,7 @@ impl Canvas {
             return;
         }
         self.surface(x, y, w, h, r, c1, a);
-        self.fill_rrect_grad(x, y, w, h, r, c1, c2, 0.30 * a);
+        self.fill_rrect_grad(x, y, w, h, r, c1, c2, 0.14 * a);
     }
 
     /// Thick line with round ends from (x1, y1) to (x2, y2).
@@ -565,13 +564,20 @@ impl Canvas {
     /// (the middle of it is kept), with `a` alpha.
     #[allow(clippy::too_many_arguments)]
     pub fn image_cover(&mut self, img: &Cover, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
+        self.image_cover_soft(img, x, y, w, h, r, a, 0.0);
+    }
+
+    /// Like `image_cover`, fading out over `soft` px at every edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_cover_soft(&mut self, img: &Cover, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32, soft: f32) {
         let n = img.n;
         let nf = n as f32;
         let s = w.max(h);
         let scale = nf / s;
         let (ox, oy) = ((s - w) / 2.0, (s - h) / 2.0);
         self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
-            let cov = a * (0.5 - d).clamp(0.0, 1.0);
+            let ramp = if soft > 0.0 { edge_ramp(-d, soft) } else { 1.0 };
+            let cov = a * ramp * (0.5 - d).clamp(0.0, 1.0);
             if cov <= 0.0 {
                 return;
             }
@@ -800,4 +806,12 @@ fn utf16_capped(s: &str) -> Vec<u16> {
         t.push('…' as u16);
     }
     t
+}
+/// 0 at an edge, rising smoothly to 1 at `w` px in (1 everywhere if `w` is 0).
+fn edge_ramp(d: f32, w: f32) -> f32 {
+    if w <= 0.0 {
+        return 1.0;
+    }
+    let t = (d / w).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
