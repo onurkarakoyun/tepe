@@ -286,6 +286,8 @@ pub struct Settings {
     pub custom_bar: bool,
     /// interface language: 0 Türkçe, 1 English
     pub lang: u32,
+    /// the island's look: 0 classic (Nova's column, glass cards), 1 new (black, dials)
+    pub style: u32,
 }
 
 pub const CLIP_MB: [u32; 4] = [100, 250, 500, 1000];
@@ -310,6 +312,10 @@ impl Settings {
 }
 
 impl Settings {
+    /// the new look of the island
+    pub fn neo(&self) -> bool {
+        self.style == 1
+    }
     pub fn strip(&self) -> bool {
         self.mode != 1
     }
@@ -361,6 +367,7 @@ pub fn settings() -> Settings {
             crate::i18n::set(l);
             l
         },
+        style: reg_dword(KEY, w!("Style")).unwrap_or(1).min(1),
     }
 }
 
@@ -416,6 +423,7 @@ pub fn save(s: &Settings) {
     set_reg_dword(KEY, w!("ToolOrderHi"), (s.tool_order >> 32) as u32);
     set_reg_dword(KEY, w!("AllGoals"), s.all_goals as u32);
     set_reg_dword(KEY, w!("Lang"), s.lang);
+    set_reg_dword(KEY, w!("Style"), s.style);
     crate::i18n::set(s.lang);
     for (n, v) in [
         (w!("Position"), s.bottom_right),

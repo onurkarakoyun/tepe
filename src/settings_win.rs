@@ -24,6 +24,7 @@ enum Act {
     Accent(u32),
     Size(u32),
     Lang(u32),
+    Style(u32),
     Gestures,
     ClipMem(u32),
     Monitor(u32),
@@ -467,7 +468,13 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             size.enabled = set.island();
             let gest = row("Göz animasyonları", None, Ctrl::Toggle(set.gestures, Act::Gestures));
             let lang = row("Dil", Some("Dil · Language"), Ctrl::Seg(vec!["Türkçe", "English"], set.lang.min(1) as usize, vec![Act::Lang(0), Act::Lang(1)]));
-            p.card(&mut y, vec![lang, accent, size, gest]);
+            let mut style = row(
+                "Arayüz",
+                Some("Yeni: siyah ada, kadranlar · Klasik: Nova ve cam kartlar"),
+                Ctrl::Seg(vec!["Yeni", "Klasik"], if set.style == 1 { 0 } else { 1 }, vec![Act::Style(1), Act::Style(0)]),
+            );
+            style.enabled = set.island();
+            p.card(&mut y, vec![lang, style, accent, size, gest]);
         }
         1 => p.card(
             &mut y,
@@ -681,6 +688,7 @@ fn apply(h: HWND, a: Act) {
         Act::Accent(a) => s.accent = a,
         Act::Size(z) => s.size = z,
         Act::Lang(l) => s.lang = l,
+        Act::Style(v) => s.style = v,
         Act::Gestures => s.gestures = !s.gestures,
         Act::ClipMem(m) => s.clip_mem = m,
         Act::Monitor(m) => s.monitor = m,

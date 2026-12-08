@@ -34,6 +34,9 @@ use crate::media::{self, Cmd};
 use crate::state::{self, Cover, Media, Settings};
 use crate::{audio, extras, tools, lyrics, settings_win, sysmon, tray};
 
+#[path = "neo.rs"]
+mod neo;
+
 pub const ICON_MOUSE: &str = "\u{E962}";
 pub const ICON_HEADSET: &str = "\u{E7F6}";
 pub const ICON_KEYBOARD: &str = "\u{E765}";
@@ -225,6 +228,12 @@ enum Hit {
     TodoDel(usize),
     /// a button of the date/time picker (see todo_pick)
     TodoPick(u8),
+    /// the new look: add minutes to the running timer, the focus ruler,
+    /// the calendar's day (false) / month (true) view, the "+" of the tab bar
+    TimerAdd(u64),
+    FocusDial,
+    CalView(bool),
+    QuickAdd,
 }
 
 struct Ui {
@@ -282,6 +291,9 @@ struct Ui {
     /// a slider being dragged (its rect and kind) and where it is now, 0..1
     drag: Option<(RECT, Hit)>,
     drag_val: f32,
+    /// the new look: the focus length picked on the ruler, the calendar's month view
+    focus_min: u64,
+    cal_month: bool,
     last_active: Instant,
     strip_vis: bool,
     isl_vis: bool,
@@ -329,6 +341,8 @@ impl Default for Ui {
             todo_draft: None,
             cal_sel: None,
             drag_val: 0.0,
+            focus_min: 25,
+            cal_month: false,
             last_active: Instant::now(),
             strip_vis: false,
             isl_vis: false,
@@ -472,6 +486,12 @@ struct Fonts {
     sym: Font,
     sym_big: Font,
     clock: Font,
+    /// the new look: small monospaced capitals, huge numbers, bold headlines
+    caps: Font,
+    caps_bold: Font,
+    huge: Font,
+    hero: Font,
+    mid: Font,
 }
 
 thread_local! {
@@ -502,23 +522,30 @@ impl Fonts {
         let text = w!("Segoe UI Variable Text");
         let disp = w!("Segoe UI Variable Display");
         let ic = w!("Segoe Fluent Icons");
+        let mono = w!("Consolas");
+        // a size up from before: easier to read at a glance
         Fonts {
-            title: Font::new(s(13), 600, text),
-            title_big: Font::new(s(16), 600, disp),
-            sub: Font::new(s(12), 400, text),
-            small: Font::new(s(11), 400, text),
-            mono: Font::new(s(11), 400, w!("Consolas")),
-            label: Font::new(s(11), 600, text),
-            big_num: Font::new(s(20), 600, disp),
-            big_left: Font::new(s(28), 600, disp),
-            lyric: Font::new(s(17), 600, disp),
-            body: Font::new(s(13), 400, text),
-            icon: Font::new(s(13), 400, ic),
-            icon_big: Font::new(s(16), 400, ic),
-            small_icon: Font::new(s(11), 400, ic),
-            sym: Font::new(s(14), 400, w!("Segoe UI Symbol")),
+            title: Font::new(s(14), 600, text),
+            title_big: Font::new(s(17), 600, disp),
+            sub: Font::new(s(13), 400, text),
+            small: Font::new(s(12), 400, text),
+            mono: Font::new(s(12), 400, mono),
+            label: Font::new(s(12), 600, text),
+            big_num: Font::new(s(21), 600, disp),
+            big_left: Font::new(s(29), 600, disp),
+            lyric: Font::new(s(18), 600, disp),
+            body: Font::new(s(14), 400, text),
+            icon: Font::new(s(14), 400, ic),
+            icon_big: Font::new(s(17), 400, ic),
+            small_icon: Font::new(s(12), 400, ic),
+            sym: Font::new(s(15), 400, w!("Segoe UI Symbol")),
             sym_big: Font::new(s(34), 400, w!("Segoe UI Symbol")),
             clock: Font::new(s(40), 600, disp),
+            caps: Font::new(s(12), 400, mono),
+            caps_bold: Font::new(s(12), 700, mono),
+            huge: Font::new(s(60), 600, disp),
+            hero: Font::new(s(23), 700, disp),
+            mid: Font::new(s(30), 600, disp),
         }
     }
 }
@@ -1037,6 +1064,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let e = &Env { dpi: e.dpi * e.set.scale() / 100, ..*e };
     let si = |v: i32| v * e.dpi as i32 / 96;
     let sf = |v: f32| v * e.dpi as f32 / 96.0;
+    let neo = e.set.neo();
     let (media, cover, batts) = snapshot();
     let sessions = claude::snapshot();
     let busy = headline(&sessions).map(|s| s.state);
@@ -1059,6 +1087,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
             // with the taskbar strip on too, the song is already down there
             title: if both {
                 String::new()
+            } else if let Some(cur) = (neo && e.set.lyrics).then(|| lyrics::at(position(m))).flatten().map(|l| l.0).filter(|l| !l.trim().is_empty()) {
+                // the new look sings along in the small notch
+                cur
             } else if m.artist.trim().is_empty() {
                 m.title.clone()
             } else {
@@ -1077,10 +1108,14 @@ fn render_island(h: HWND, e: &Env) -> bool {
         if cp.title.is_empty() {
             return 0;
         }
-        Canvas::new(1, 1).map_or(0, |m| m.measure(&cp.title, &f.title).min(si(170)))
+        Canvas::new(1, 1).map_or(0, |m| m.measure(&cp.title, &f.title).min(si(if neo { 220 } else { 170 })))
     });
-    let eq_w = if matches!(compact.as_ref().map(|c| &c.lead), Some(Lead::Media)) { si(14) } else { 0 };
+    let is_media = matches!(compact.as_ref().map(|c| &c.lead), Some(Lead::Media));
+    let eq_w = if is_media { si(14) } else { 0 };
+    // the new look: [cover] [song or lyric] [bars], no face
+    let neo_pill = neo && is_media;
     let cw = match &compact {
+        Some(_) if neo_pill => si(8) + lead + si(10) + tw + si(10) + eq_w + si(12),
         Some(_) if tw > 0 => si(12) + face_w + si(8) + tw + si(10) + eq_w + lead + si(12),
         Some(_) => si(12) + face_w + si(10) + eq_w + lead + si(12),
         None => si(104),
@@ -1137,9 +1172,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
     // ---- the notch: flat on top, round below, with concave shoulders.
     // Open, it turns to smoked glass tinted by the album art.
     let tint = lerp_color(accent, BLACK, 0.62);
-    let c1 = lerp_color(BLACK, tint, t);
-    let c2 = lerp_color(BLACK, 0x0C0B0D, t);
-    let alpha = lerp(1.0, 0.97, t);
+    let c1 = if neo { BLACK } else { lerp_color(BLACK, tint, t) };
+    let c2 = if neo { BLACK } else { lerp_color(BLACK, 0x0C0B0D, t) };
+    let alpha = if neo { 1.0 } else { lerp(1.0, 0.97, t) };
     c.shadow(px + pr, ph * 0.4, pw - pr * 2.0, ph * 0.6, pr, sf(16.0), 0.5);
     let k = 0.55 + 0.45 * (secs() * 3.0).sin();
     if let Some(rc) = rim {
@@ -1195,7 +1230,18 @@ fn render_island(h: HWND, e: &Env) -> bool {
             c.text(x, 0, w3 + si(2), ch, &g.away, af, WHITE, la * aa, Align::Left);
         }
     }
-    if ac > 0.0 {
+    if ac > 0.0 && neo_pill {
+        let cp = compact.as_ref().unwrap();
+        let a = if cp.dim { 0.55 } else { 1.0 };
+        let ly = (ch - lead) as f32 / 2.0;
+        draw_cover(&mut c, cover.as_deref(), (cx_c + si(8)) as f32, ly, lead as f32, sf(6.0), false, &f.icon, ac);
+        let x = cx_c + si(8) + lead + si(10);
+        if tw > 0 {
+            scroll_text(&mut c, x, 0, tw, ch, &cp.title, &f.title, WHITE, ac * a, e.dpi);
+        }
+        let playing = media.as_ref().is_some_and(|m| m.playing);
+        draw_eq(&mut c, (x + tw + si(10)) as f32, ly + sf(5.0), (lead - si(10)) as f32, sf(2.0), accent, playing, ac);
+    } else if ac > 0.0 {
         let fx = if compact.is_some() { (cx_c + si(12) + face_w / 2) as f32 } else { (cx_c + cw / 2) as f32 };
         draw_face(&mut c, fx, ch as f32 / 2.0, sf(1.6), md_face, ac, &f);
         if let Some(cp) = &compact {
@@ -1237,19 +1283,19 @@ fn render_island(h: HWND, e: &Env) -> bool {
             Some(w) => format!("{date}  /  {}", upper(&w)),
             None => date,
         };
-        if tab != Tab::Home {
+        if tab != Tab::Home && !neo {
             c.text(ex + pad, hy, si(320), hh, &date, &f.label, WHITE, ae * 0.55, Align::Left);
         }
         let clock = format!("{:02}:{:02}", lt.wHour, lt.wMinute);
         // Genel shows the time big; the header keeps it everywhere else
-        if tab != Tab::Home {
+        if tab != Tab::Home && !neo {
             c.text(ex + ew - pad - si(80), hy, si(80), hh, &clock, &f.label, WHITE, ae * 0.75, Align::Right);
         }
         // the PC's volume: in the header just left of the clock, or on Genel
         // at the right edge, level with the greeting beside the big clock
         let vw = si(120);
         let vol_x = if tab == Tab::Home { ex + ew - pad - vw } else { ex + ew - pad - c.measure(&clock, &f.label) - si(16) - vw };
-        {
+        if !neo {
             let lv = *audio::LEVELS.lock().unwrap();
             let vx = vol_x;
             let (vy, vh) = if tab == Tab::Home { (si(38) + si(17) - (hh + si(10)) / 2, hh + si(10)) } else { (hy - si(5), hh + si(10)) };
@@ -1265,7 +1311,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
 
         // left column: Nova and one big number
         // (Futbol takes the whole width, like a score app)
-        let wide = tab == Tab::Football;
+        let wide = tab == Tab::Football || neo;
         let lw = if wide { -si(18) } else { si(140) };
         if !wide {
             let lcx = ex + pad + lw / 2;
@@ -1303,9 +1349,19 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let bh = si(32);
         let mut x = ex + pad;
         let gear_x = ex + ew - pad - bh;
+        // the new look: a "+" on the left (a quick to-do) and the open tab's
+        // name in small monospaced capitals
+        if neo {
+            c.fill_rrect(x as f32, by as f32, bh as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.10 * ae);
+            c.text(x, by, bh, bh, "\u{E710}", &f.small_icon, WHITE, ae * 0.85, Align::Center);
+            hits.push((RECT { left: x, top: by, right: x + bh, bottom: by + bh }, Hit::QuickAdd));
+            x += bh + si(8);
+        }
+        let tab_font = if neo { &f.caps_bold } else { &f.title };
+        let tab_name = |n: &str| if neo { upper(n) } else { n.to_string() };
         // tabs share the room left of the gear; the open one widens (and the
         // one before it narrows back while switching)
-        let extra_of = |c: &Canvas, t: Tab| c.measure(TABS.iter().find(|x| x.0 == t).map_or("", |x| x.2), &f.title) + si(14);
+        let extra_of = |c: &Canvas, t: Tab| c.measure(&tab_name(TABS.iter().find(|x| x.0 == t).map_or("", |x| x.2)), tab_font) + si(14);
         let (ex_new, ex_old) = (extra_of(&c, tab), extra_of(&c, prev));
         let weight = |t: Tab| if t == tab { tp } else if t == prev { 1.0 - tp } else { 0.0 };
         let sel_extra = ex_new.max(ex_old);
@@ -1332,7 +1388,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         if let Some((nx, nw)) = pill_new {
             let (ox, ow) = pill_old.unwrap_or((nx, nw));
             let (lx, lw2) = (lerp(ox as f32, nx as f32, tp), lerp(ow as f32, nw as f32, tp));
-            c.fill_rrect(lx, by as f32, lw2, bh as f32, bh as f32 / 2.0, WHITE, 0.15 * ae);
+            c.fill_rrect(lx, by as f32, lw2, bh as f32, bh as f32 / 2.0, WHITE, if neo { 0.12 } else { 0.15 } * ae);
         }
         for (tb, icon, name, sym) in shown {
             let sel = tb == tab;
@@ -1341,8 +1397,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
             let font = if sym { &f.sym } else { &f.icon };
             if k > 0.0 {
                 // icon and name side by side, the name fading with the width
+                let name = &tab_name(name);
                 let gw = c.measure(icon, font);
-                let tw2 = c.measure(name, &f.title);
+                let tw2 = c.measure(name, tab_font);
                 let gx_full = x + (w - gw - si(6) - tw2) / 2;
                 let gx_icon = x + (w - gw) / 2;
                 let gx = lerp(gx_icon as f32, gx_full as f32, k) as i32;
@@ -1351,7 +1408,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let nw = (x + w - nx - si(4)).min(tw2 + 2);
                 if nw > 0 {
                     // cut softly while it grows or shrinks, no "…"
-                    c.text_clip(nx, by, nw, bh, nx, tw2 + 2, name, &f.title, WHITE, ae * k * k, if nw < tw2 { si(8) } else { 0 });
+                    c.text_clip(nx, by, nw, bh, nx, tw2 + 2, name, tab_font, WHITE, ae * k * k, if nw < tw2 { si(8) } else { 0 });
                 }
             } else {
                 c.text(x, by, w, bh, icon, font, WHITE, ae * 0.55, Align::Center);
@@ -1376,6 +1433,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let ix = |t: Tab| TABS.iter().position(|x| x.0 == t).unwrap_or(0);
         let dx = ((1.0 - tp) * sf(22.0)) as i32 * if ix(tab) >= ix(prev) { 1 } else { -1 };
 
+        let ae_bar = ae;
         let ae = ae * tp;
         let ml = ex + pad + lw + si(18) + dx;
         let mr = ex + ew - pad + dx;
@@ -1383,7 +1441,14 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let mb = by - si(12);
         let mw = mr - ml;
         let mh = mb - mt;
+        let area = neo::Area { l: ml, t: mt, r: mr, b: mb };
+        let (cal_month, todo_draft) = UI.with(|u| (u.borrow().cal_month, u.borrow().todo_draft.is_some()));
         match tab {
+            Tab::Home if neo => neo::home(&mut c, &f, &mut hits, e.dpi, area, ae, &media, cover.as_deref(), &sessions, accent),
+            Tab::Music if neo => neo::music(&mut c, &f, &mut hits, e.dpi, ex, area, ae, &media, cover.as_deref(), accent, e.set.lyrics),
+            Tab::Todo if neo && !todo_draft => neo::todo(&mut c, &f, &mut hits, e.dpi, area, ae),
+            Tab::Timer if neo => neo::focus(&mut c, &f, &mut hits, e.dpi, area, ae),
+            Tab::Calendar if neo && !cal_month && extras::has_calendar() => neo::agenda(&mut c, &f, &mut hits, e.dpi, area, ae),
             Tab::Home => {
                 // the time, big, with the greeting and the day beside it
                 let ch2 = si(44);
@@ -2520,6 +2585,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 hits.push((r, Hit::NoteAdd));
                 UI.with(|u| u.borrow_mut().ask_rect = r);
             }
+        }
+        // the new look's status line goes on top of everything (Müzik's art)
+        if neo {
+            neo::header(&mut c, &f, &mut hits, e.dpi, ex, ew, ae_bar, tab, md_face);
         }
     }
     let x0 = (e.mon.left + e.mon.right) / 2 - ww / 2;
@@ -3879,8 +3948,15 @@ fn apply_drag(kind: Hit, v: f32, done: bool) {
                 state::media_cmd(Cmd::Seek((end as f64 * v as f64) as i64));
             }
         }
+        Hit::FocusDial if done => set_focus(v),
         _ => {}
     }
+}
+
+/// The focus length picked on the ruler (0..1 → 1..60 minutes).
+fn set_focus(v: f32) {
+    let m = ((v * 60.0).round() as u64).clamp(1, 60);
+    UI.with(|u| u.borrow_mut().focus_min = m);
 }
 
 /// Pressing on a volume bar or the timeline grabs its knob.
@@ -3893,7 +3969,7 @@ fn drag_start(h: HWND, lp: LPARAM) {
         let u = u.borrow();
         u.hits
             .iter()
-            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek | Hit::Mix(_)) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+            .find(|(r, k)| matches!(k, Hit::Vol(_) | Hit::Seek | Hit::Mix(_) | Hit::FocusDial) && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
             .copied()
     });
     if let Some((r, kind)) = found {
@@ -4134,6 +4210,34 @@ fn on_click(h: HWND, lp: LPARAM) {
         Some(Hit::TimerReset) => {
             extras::timer_reset();
             render();
+        }
+        Some(Hit::TimerAdd(min)) => {
+            extras::timer_add(min);
+            render();
+        }
+        Some(Hit::FocusDial) => {
+            set_focus(((frac - 0.02) / 0.96).clamp(0.0, 1.0));
+            render();
+        }
+        Some(Hit::CalView(month)) => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.cal_month = month;
+                u.list_scroll = 0;
+            });
+            render();
+        }
+        Some(Hit::QuickAdd) => {
+            // to Yapılacaklar, and the box opens over its "add" row
+            input::close();
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                u.tab = Tab::Todo;
+                u.list_scroll = 0;
+                u.todo_draft = None;
+            });
+            render();
+            open_input(Purpose::Todo);
         }
         Some(Hit::Copy(i)) => {
             let clip = extras::CLIPS.lock().unwrap().get(i).cloned();

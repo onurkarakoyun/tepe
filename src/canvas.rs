@@ -27,7 +27,7 @@ impl Font {
                 DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
-                ANTIALIASED_QUALITY,
+                CLEARTYPE_QUALITY,
                 0,
                 face,
             )
@@ -109,6 +109,34 @@ fn gamma(c: u32) -> u32 {
         }
         t
     })[c.min(255) as usize] as u32
+}
+
+/// One pixel of text from the coverage mask `m` (GDI's ClearType output:
+/// one coverage per color channel). Over an opaque surface each channel is
+/// blended on its own, which keeps the subpixel sharpness; over a see-through
+/// one it falls back to plain grayscale coverage.
+#[inline]
+fn put_text(d: &mut u32, m: u32, c: u32, a: f32) {
+    let (mr, mg, mb) = ((m >> 16) & 255, (m >> 8) & 255, m & 255);
+    let mx = mr.max(mg).max(mb);
+    if mx == 0 || a <= 0.002 {
+        return;
+    }
+    let dv = *d;
+    let da = dv >> 24;
+    if da < 235 {
+        over(d, c, a * gamma(mx) as f32 / 255.0);
+        return;
+    }
+    let a = a.min(1.0);
+    let ch = |s: u32, sh: u32, cov: u32| {
+        let k = a * gamma(cov) as f32 / 255.0;
+        // the color premultiplied by the surface's own alpha
+        let s = (s * da / 255) as f32;
+        let dd = ((dv >> sh) & 255) as f32;
+        ((dd + (s - dd) * k + 0.5) as u32).min(255)
+    };
+    *d = (da << 24) | (ch((c >> 16) & 255, 16, mr) << 16) | (ch((c >> 8) & 255, 8, mg) << 8) | ch(c & 255, 0, mb);
 }
 
 pub fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
@@ -293,6 +321,67 @@ impl Canvas {
     }
 
 
+    /// A soft round light: color `c` at the center fading out to nothing at `r`.
+    pub fn radial(&mut self, cx: f32, cy: f32, r: f32, c: u32, a: f32) {
+        let (x0, y0, x1, y1) = self.bounds(cx - r, cy - r, r * 2.0, r * 2.0, 0.0);
+        let cw = self.w;
+        let px = self.px();
+        for py in y0..y1 {
+            for qx in x0..x1 {
+                let (dx, dy) = (qx as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let k = 1.0 - (dx * dx + dy * dy).sqrt() / r;
+                if k > 0.0 {
+                    over(&mut px[(py * cw + qx) as usize], c, a * k * k);
+                }
+            }
+        }
+    }
+
+    /// A ring of width `w` around (cx, cy), from angle `from` to `to` in
+    /// turns (0 at the top, clockwise; 0..1 is the whole circle).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, w: f32, from: f32, to: f32, c: u32, a: f32) {
+        if to <= from {
+            return;
+        }
+        let (x0, y0, x1, y1) = self.bounds(cx - r - w, cy - r - w, (r + w) * 2.0, (r + w) * 2.0, 1.0);
+        let cw = self.w;
+        let px = self.px();
+        let whole = to - from >= 0.999;
+        for py in y0..y1 {
+            for qx in x0..x1 {
+                let (dx, dy) = (qx as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let d = ((dx * dx + dy * dy).sqrt() - r).abs() - w / 2.0;
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                if !whole {
+                    let ang = (dx.atan2(-dy) / std::f32::consts::TAU).rem_euclid(1.0);
+                    if ang < from || ang > to {
+                        continue;
+                    }
+                }
+                over(&mut px[(py * cw + qx) as usize], c, a * cov);
+            }
+        }
+    }
+
+    /// A plain rectangle of color `c` whose alpha goes from `a0` on the left
+    /// to `a1` on the right: used to fade pictures into the background.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fade_h(&mut self, x: f32, y: f32, w: f32, h: f32, c: u32, a0: f32, a1: f32) {
+        let (x0, y0, x1, y1) = self.bounds(x, y, w, h, 0.0);
+        let cw = self.w;
+        let px = self.px();
+        for py in y0..y1.min((y + h).ceil() as i32) {
+            for qx in x0..x1.min((x + w).ceil() as i32) {
+                let t = ((qx as f32 + 0.5 - x) / w).clamp(0.0, 1.0);
+                over(&mut px[(py * cw + qx) as usize], c, a0 + (a1 - a0) * t);
+            }
+        }
+    }
+
     /// Height that word-wrapped text needs at width `w`.
     #[allow(dead_code)]
     pub fn measure_wrap(&self, s: &str, f: &Font, w: i32) -> i32 {
@@ -350,10 +439,7 @@ impl Canvas {
             for col in x0..x1 {
                 let i = (row * cw + col) as usize;
                 let m = unsafe { *mbits.add(i) };
-                let cov = gamma((m & 255).max((m >> 8) & 255).max((m >> 16) & 255));
-                if cov > 0 {
-                    over(unsafe { &mut *bits.add(i) }, c, a * edge * cov as f32 / 255.0);
-                }
+                put_text(unsafe { &mut *bits.add(i) }, m, c, a * edge);
             }
         }
     }
@@ -404,10 +490,7 @@ impl Canvas {
             for col in x0..x1 {
                 let i = (row * cw + col) as usize;
                 let m = unsafe { *mbits.add(i) };
-                let cov = gamma((m & 255).max((m >> 8) & 255).max((m >> 16) & 255));
-                if cov > 0 {
-                    over(unsafe { &mut *bits.add(i) }, c, a * cov as f32 / 255.0);
-                }
+                put_text(unsafe { &mut *bits.add(i) }, m, c, a);
             }
         }
     }
@@ -448,10 +531,7 @@ impl Canvas {
             for row in y0..y1 {
                 let i = (row * cw + col) as usize;
                 let m = unsafe { *mbits.add(i) };
-                let cov = gamma((m & 255).max((m >> 8) & 255).max((m >> 16) & 255));
-                if cov > 0 {
-                    over(unsafe { &mut *bits.add(i) }, c, a * edge * cov as f32 / 255.0);
-                }
+                put_text(unsafe { &mut *bits.add(i) }, m, c, a * edge);
             }
         }
     }

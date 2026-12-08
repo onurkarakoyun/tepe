@@ -62,6 +62,17 @@ pub fn timer_toggle() {
     }
 }
 
+/// A few more minutes on the running (or paused) timer.
+pub fn timer_add(min: u64) {
+    let mut t = TIMER.lock().unwrap();
+    if !t.active() {
+        return;
+    }
+    let more = Duration::from_secs(min * 60);
+    t.total += more;
+    t.left += more;
+}
+
 pub fn timer_reset() {
     let mut t = TIMER.lock().unwrap();
     t.total = Duration::ZERO;

@@ -165,6 +165,12 @@ fn matches<'a>(s: &'a str, pat: &str) -> Option<Vec<&'a str>> {
 
 /// Most specific first: the first one that fits is used.
 const TEMPLATES: &[(&str, &str)] = &[
+    ("{} kaldı", "{} left"),
+    ("{} gecikmiş", "{} overdue"),
+    ("Bitiş {}", "Ends {}"),
+    ("{} dk sonra", "in {} min"),
+    ("{} sa {} dk sonra", "in {} h {} min"),
+    ("{} gün sonra", "in {} days"),
     ("5 sa: {} token", "5 h: {} tokens"),
     ("7 günde {} token", "{} tokens in 7 days"),
     ("Tepe {} çıktı", "Tepe {} is out"),
@@ -224,6 +230,25 @@ const TEMPLATES: &[(&str, &str)] = &[
 ];
 
 const EXACT: &[(&str, &str)] = &[
+    // ---- the new look
+    ("Çalmıyor", "Not playing"),
+    ("Durdur", "Stop"),
+    ("Ay", "Month"),
+    ("Bitti", "Done"),
+    ("Yeni", "New"),
+    ("Klasik", "Classic"),
+    ("Arayüz", "Interface"),
+    ("Yeni: siyah ada, kadranlar · Klasik: Nova ve cam kartlar", "New: black island, dials · Classic: Nova and glass cards"),
+    ("Sıradaki", "Up next"),
+    ("Çalışıyor", "Working"),
+    ("oturum", "sessions"),
+    ("Odaktasın", "Focusing"),
+    ("+5 dk", "+5 min"),
+    ("Başlamaya hazır", "Ready to start"),
+    ("5 saatlik limit", "5-hour limit"),
+    ("Süreyi cetvelden seç", "Pick a length on the ruler"),
+    ("Yaklaşan etkinlik yok", "Nothing coming up"),
+    ("Spotify ya da tarayıcıda bir şey aç; burada görünür.", "Play something in Spotify or a browser; it shows up here."),
     // ---- tabs, cards, tools
     ("Genel", "Home"),
     // the settings page (marked with a zero-width space), not the island tab
