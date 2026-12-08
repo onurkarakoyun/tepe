@@ -20,7 +20,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT, TrackMouseEvent, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
 
 };
 use windows::Win32::UI::Shell::*;
@@ -70,6 +70,7 @@ const T_TIMER: usize = 8;
 const T_FLASH: usize = 9;
 const T_GOAL: usize = 10;
 const T_TABS: usize = 11;
+
 /// how long switching tabs animates
 const TAB_ANIM_SECS: f32 = 0.28;
 /// TEPE_PREVIEW=match|team|lineup: the page to open once the scores are in
@@ -245,6 +246,20 @@ enum Hit {
     ShelfDel(usize),
     ShelfReveal(usize),
     ShelfClear,
+    /// Raf: send the selected files (or all) with Windows' share window
+    ShelfShareAll,
+    /// Raf: pick one file, all of them or none
+    ShelfSel(usize),
+    ShelfSelAll,
+    ShelfSelNone,
+    /// Raf: move / copy the selected files into a folder, take them off the shelf
+    ShelfMove,
+    ShelfCopy,
+    ShelfRemoveSel,
+    /// Raf: the header, which drags every file at once
+    ShelfDragAll,
+    /// Raf: new downloads go on the shelf by themselves
+    ShelfAuto,
     /// Modlar: pick a profile, flip one of its switches, start / end it
     ModeSel(usize),
     ModeSwitch(u32),
@@ -319,6 +334,10 @@ struct Ui {
     cal_month: bool,
     /// a short message in the small notch (a file put on the shelf…)
     notice: Option<(String, Instant)>,
+    /// Raf: pressed on a file (or the header, None = all) and may drag it out
+    shelf_press: Option<(POINT, Option<usize>)>,
+    /// when a drag out of the shelf ended, so its button-up is not a click
+    dragged_out: Option<Instant>,
     /// Genel's big-clock editor is open
     clock_edit: bool,
     last_active: Instant,
@@ -371,6 +390,8 @@ impl Default for Ui {
             focus_min: 25,
             cal_month: false,
             notice: None,
+            shelf_press: None,
+            dragged_out: None,
             clock_edit: false,
             last_active: Instant::now(),
             strip_vis: false,
@@ -1236,14 +1257,45 @@ fn render_island(h: HWND, e: &Env) -> bool {
     let c1 = if neo { BLACK } else { lerp_color(BLACK, tint, t) };
     let c2 = if neo { BLACK } else { lerp_color(BLACK, 0x0C0B0D, t) };
     let alpha = if neo { 1.0 } else { lerp(1.0, 0.97, t) };
-    c.shadow(px + pr, ph * 0.4, pw - pr * 2.0, ph * 0.6, pr, sf(16.0), 0.5);
+    let glass = e.set.glass();
+    if !glass {
+        c.shadow(px + pr, ph * 0.4, pw - pr * 2.0, ph * 0.6, pr, sf(16.0), 0.5);
+    }
     let k = 0.55 + 0.45 * (secs() * 3.0).sin();
     if let Some(rc) = rim {
         // a soft halo all the way round
         c.glow(px, -pr, pw, ph + pr, pr, sf(10.0), rc, 0.45 * k);
     }
-    // top to bottom, darker below
-    c.fill_rrect_vgrad(px, -pr, pw, ph + pr, pr, c1, c2, alpha);
+    // Cam: the screen under the island, blurred (glass.rs), as its body
+    let (gox, goy) = ((e.mon.left + e.mon.right) / 2 - ww / 2, e.mon.top);
+    if glass {
+        let full_w = ew + side * 2;
+        let area = RECT { left: (e.mon.left + e.mon.right) / 2 - full_w / 2, top: e.mon.top, right: (e.mon.left + e.mon.right) / 2 + full_w / 2, bottom: e.mon.top + eh + side };
+        crate::glass::want(h, true, area);
+    } else {
+        crate::glass::want(h, false, RECT::default());
+    }
+    if glass {
+        // Liquid Glass (glass.rs, Canvas::liquid_glass): whatever is on the
+        // screen under the island, seen through a slab with a round bevel
+        // that bends it at the rim; the flat middle is veiled so white text
+        // reads on any wall, darker the lighter the wall. Cards and buttons
+        // inside become glass too (Canvas::surface).
+        crate::glass::set_open(t > 0.0);
+        match crate::glass::current() {
+            Some(b) => {
+                let veil = ((0.30 + 0.45 * b.light) * lerp(1.1, 1.0, t)).min(0.85);
+                let bevel = lerp(sf(9.0), sf(22.0), t).min(ph * 0.45);
+                c.liquid_glass(px, -pr, pw, ph + pr, pr, &b, gox, goy, bevel, sf(30.0), veil, 1.0);
+                c.glass = Some(crate::canvas::Glass { bd: b, ox: gox, oy: goy, veil, unit: sf(1.0) });
+            }
+            None => c.fill_rrect_vgrad(px, -pr, pw, ph + pr, pr, 0x16161A, 0x08080A, 0.8),
+        }
+        c.stroke_rrect(px + 0.5, -pr, pw - 1.0, ph + pr - 0.5, pr, sf(1.0), WHITE, 0.16);
+    } else {
+        // top to bottom, darker below
+        c.fill_rrect_vgrad(px, -pr, pw, ph + pr, pr, c1, c2, alpha);
+    }
     if let Some(rc) = rim {
         // and a colored edge on the sides and bottom
         c.stroke_rrect(px, -pr, pw, ph + pr, pr, sf(1.6), rc, 0.6 + 0.35 * k);
@@ -1347,7 +1399,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 (u.tab, u.tab_prev, u.tab_at.map_or(1.0, |t| ease((t.elapsed().as_secs_f32() / TAB_ANIM_SECS).min(1.0))))
             });
             let w8 = |t: Tab| if cur == t { if prev == t { 1.0 } else { p } } else if prev == t { 1.0 - p } else { 0.0 };
-            neo::backdrop(&mut c, e.dpi, (px, -pr, pw, ph + pr, pr), ae * w8(Tab::Music), ae * w8(Tab::Timer), cover.as_deref());
+            neo::backdrop(&mut c, e.dpi, (px, -pr, pw, ph + pr, pr), ae * w8(Tab::Music) * if glass { 0.55 } else { 1.0 }, ae * w8(Tab::Timer), cover.as_deref());
         }
         let pad = si(22);
         let hy = si(12);
@@ -1427,7 +1479,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         // the new look: a "+" on the left (a quick to-do) and the open tab's
         // name in small monospaced capitals
         if neo {
-            c.fill_rrect(x as f32, by as f32, bh as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.10 * ae);
+            c.surface(x as f32, by as f32, bh as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.10 * ae);
             c.text(x, by, bh, bh, "\u{E710}", &f.small_icon, WHITE, ae * 0.85, Align::Center);
             hits.push((RECT { left: x, top: by, right: x + bh, bottom: by + bh }, Hit::QuickAdd));
             x += bh + si(8);
@@ -1468,7 +1520,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         if let Some((nx, nw)) = pill_new {
             let (ox, ow) = pill_old.unwrap_or((nx, nw));
             let (lx, lw2) = (lerp(ox as f32, nx as f32, tp), lerp(ow as f32, nw as f32, tp));
-            c.fill_rrect(lx, by as f32, lw2, bh as f32, bh as f32 / 2.0, WHITE, if neo { 0.12 } else { 0.15 } * ae);
+            c.surface(lx, by as f32, lw2, bh as f32, bh as f32 / 2.0, WHITE, if neo { 0.12 } else { 0.15 } * ae);
         }
         for (tb, icon, name, sym) in shown {
             let sel = tb == tab;
@@ -4059,12 +4111,70 @@ fn set_focus(v: f32) {
     UI.with(|u| u.borrow_mut().focus_min = m);
 }
 
+/// Moving with the button held on a shelf file drags it (or the header:
+/// all of them) out of the island, into any app or folder.
+fn shelf_drag(h: HWND, wp: WPARAM, lp: LPARAM) -> bool {
+    let Some((at, which)) = UI.with(|u| u.borrow().shelf_press) else { return false };
+    let pt = lp_point(lp);
+    let dpi = unsafe { GetDpiForWindow(h) }.max(96) as i32;
+    let slack = 6 * dpi / 96;
+    if wp.0 & 1 == 0 {
+        UI.with(|u| u.borrow_mut().shelf_press = None);
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        return false;
+    }
+    if (pt.x - at.x).abs() < slack && (pt.y - at.y).abs() < slack {
+        return true;
+    }
+    UI.with(|u| u.borrow_mut().shelf_press = None);
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    // a picked file brings the rest of the picked ones along
+    let all = crate::shelf::all();
+    let files: Vec<_> = match which {
+        Some(i) if all.get(i).is_some_and(|p| crate::shelf::is_selected(p)) => crate::shelf::selected(),
+        Some(i) => all.get(i).cloned().into_iter().collect(),
+        None => crate::shelf::targets(),
+    };
+    // with Shift held they move instead of being copied
+    let mv = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    crate::shelf::drag_out(h, &files, mv);
+    UI.with(|u| u.borrow_mut().dragged_out = Some(Instant::now()));
+    render_island_frame();
+    maybe_collapse();
+    true
+}
+
+/// Opens Windows' share window (Quick Share, Bağlantılı Telefon …).
+fn shelf_share(h: HWND, files: &[std::path::PathBuf]) {
+    if !crate::shelf::share(h, files) {
+        UI.with(|u| u.borrow_mut().notice = Some(("Paylaşım penceresi açılamadı".into(), Instant::now())));
+        render();
+    }
+}
+
 /// Pressing on a volume bar or the timeline grabs its knob.
 fn drag_start(h: HWND, lp: LPARAM) {
     if h != state::island() {
         return;
     }
     let pt = lp_point(lp);
+    // a file on the shelf: it may be dragged out once the mouse moves
+    let file = UI.with(|u| {
+        let u = u.borrow();
+        u.hits.iter().find(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom).map(|f| f.1)
+    });
+    if let Some(Hit::ShelfOpen(_) | Hit::ShelfDragAll) = file {
+        let which = if let Some(Hit::ShelfOpen(i)) = file { Some(i) } else { None };
+        UI.with(|u| u.borrow_mut().shelf_press = Some((pt, which)));
+        unsafe {
+            SetCapture(h);
+        }
+        return;
+    }
     let found = UI.with(|u| {
         let u = u.borrow();
         u.hits
@@ -4332,14 +4442,57 @@ fn on_click(h: HWND, lp: LPARAM) {
             render();
         }
         Some(Hit::CalAdd) => neo::open_url("https://calendar.google.com/calendar/r/eventedit"),
+        // once something is picked (or with Ctrl), a click picks instead of opening
+        Some(Hit::ShelfOpen(i)) if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 || !crate::shelf::selected().is_empty() => {
+            crate::shelf::toggle_select(i);
+            render();
+        }
         Some(Hit::ShelfOpen(i)) => crate::shelf::open(i),
+        Some(Hit::ShelfSel(i)) => {
+            crate::shelf::toggle_select(i);
+            render();
+        }
+        Some(Hit::ShelfSelAll) => {
+            if crate::shelf::selected().len() == crate::shelf::all().len() {
+                crate::shelf::select_none();
+            } else {
+                crate::shelf::select_all();
+            }
+            render();
+        }
+        Some(Hit::ShelfSelNone) => {
+            crate::shelf::select_none();
+            render();
+        }
+        Some(Hit::ShelfMove | Hit::ShelfCopy) => {
+            let mv = matches!(hit, Some(Hit::ShelfMove));
+            let files = crate::shelf::targets();
+            if let Some(dir) = crate::shelf::transfer(h, &files, mv) {
+                let n = files.len();
+                let place = crate::shelf::name(&dir);
+                let msg = if mv { format!("{n} dosya taşındı · {place}") } else { format!("{n} dosya kopyalandı · {place}") };
+                UI.with(|u| u.borrow_mut().notice = Some((msg, Instant::now())));
+            }
+            render();
+        }
+        Some(Hit::ShelfRemoveSel) => {
+            crate::shelf::remove_selected();
+            render();
+        }
         Some(Hit::ShelfReveal(i)) => crate::shelf::reveal(i),
         Some(Hit::ShelfDel(i)) => {
             crate::shelf::remove(i);
             render();
         }
         Some(Hit::ShelfClear) => {
+            crate::shelf::select_none();
             crate::shelf::clear();
+            render();
+        }
+        Some(Hit::ShelfShareAll) => shelf_share(h, &crate::shelf::targets()),
+        Some(Hit::ShelfDragAll) => {}
+        Some(Hit::ShelfAuto) => {
+            crate::shelf::set_auto(!crate::shelf::auto());
             render();
         }
         Some(Hit::ModeSel(i)) => {
@@ -4571,10 +4724,17 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 let sub = UI.with(|u| u.borrow().fb_sub);
                 fb_go(pg, sub);
             }
+            let came = crate::shelf::take_arrived();
+            if !came.is_empty() {
+                let msg = if came.len() == 1 { format!("Rafa geldi · {}", crate::shelf::name(&came[0])) } else { format!("{} dosya rafa geldi", came.len()) };
+                UI.with(|u| u.borrow_mut().notice = Some((msg, Instant::now())));
+            }
             on_update(state::overlay());
             render();
             settings_win::refresh();
         }
+        // Cam: a fresh copy of the screen under the island
+        state::WM_APP_GLASS => render_island_frame(),
         // the text box closed
         state::WM_APP_GEMINI => {
             maybe_collapse();
@@ -4645,6 +4805,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
             }
             T_FACE => render_island_frame(),
+
             T_BLINK => {
                 if UI.with(|u| u.borrow().isl_vis) {
                     // now and then a little gesture instead of a blink
@@ -4700,7 +4861,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => {}
         },
         WM_MOUSEMOVE => {
-            if !drag_move(h, lp) {
+            if shelf_drag(h, wp, lp) {
+            } else if !drag_move(h, lp) {
                 on_hover(h);
             }
         }
@@ -4708,7 +4870,15 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_LBUTTONUP if drag_end(h, lp) => {}
         // the island's leave comes from poll_cursor
         WM_MOUSELEAVE if h != state::island() => on_leave(h),
-        WM_LBUTTONUP => on_click(h, lp),
+        WM_LBUTTONUP => {
+            if UI.with(|u| u.borrow_mut().shelf_press.take()).is_some() {
+                let _ = ReleaseCapture();
+            }
+            // the button-up that ends a drag out of the shelf is not a click
+            if UI.with(|u| u.borrow_mut().dragged_out.take()).is_none_or(|t| t.elapsed() > Duration::from_millis(400)) {
+                on_click(h, lp);
+            }
+        }
         WM_MBUTTONUP => state::media_cmd(Cmd::Next),
         WM_CLIPBOARDUPDATE => {
             extras::on_clipboard(h);
@@ -4827,7 +4997,7 @@ pub fn run() {
         state::OVERLAY.store(h.0 as isize, Ordering::Relaxed);
         state::ISLAND.store(hi.0 as isize, Ordering::Relaxed);
         // files can be dropped on the island: they go on the shelf (Raf)
-        crate::shelf::accept(hi);
+        crate::shelf::init(hi);
         TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
 
         tray::add(h);

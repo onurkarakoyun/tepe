@@ -21,6 +21,8 @@ pub const WM_APP_SYS: u32 = WM_APP + 5;
 pub const WM_APP_AUDIO: u32 = WM_APP + 7;
 /// a newer copy is being installed: close
 pub const WM_APP_QUIT: u32 = WM_APP + 8;
+/// Cam: a new copy of the screen under the island is ready
+pub const WM_APP_GLASS: u32 = WM_APP + 9;
 
 /// The app's name, and its little character's.
 pub const APP: &str = "Tepe";
@@ -314,7 +316,11 @@ impl Settings {
 impl Settings {
     /// the new look of the island
     pub fn neo(&self) -> bool {
-        self.style == 1
+        self.style >= 1
+    }
+    /// the new look on frosted glass: what is behind shows through, blurred
+    pub fn glass(&self) -> bool {
+        self.style == 2
     }
     pub fn strip(&self) -> bool {
         self.mode != 1
@@ -367,7 +373,7 @@ pub fn settings() -> Settings {
             crate::i18n::set(l);
             l
         },
-        style: reg_dword(KEY, w!("Style")).unwrap_or(1).min(1),
+        style: reg_dword(KEY, w!("Style")).unwrap_or(1).min(2),
     }
 }
 

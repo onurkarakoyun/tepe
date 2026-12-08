@@ -470,8 +470,8 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             let lang = row("Dil", Some("Dil · Language"), Ctrl::Seg(vec!["Türkçe", "English"], set.lang.min(1) as usize, vec![Act::Lang(0), Act::Lang(1)]));
             let mut style = row(
                 "Arayüz",
-                Some("Yeni: siyah ada, kadranlar · Klasik: Nova ve cam kartlar"),
-                Ctrl::Seg(vec!["Yeni", "Klasik"], if set.style == 1 { 0 } else { 1 }, vec![Act::Style(1), Act::Style(0)]),
+                Some("Yeni: siyah ada · Cam: arkası bulanık cam · Klasik: Nova ve cam kartlar"),
+                Ctrl::Seg(vec!["Yeni", "Cam", "Klasik"], match set.style { 1 => 0, 2 => 1, _ => 2 }, vec![Act::Style(1), Act::Style(2), Act::Style(0)]),
             );
             style.enabled = set.island();
             p.card(&mut y, vec![lang, style, accent, size, gest]);

@@ -61,6 +61,19 @@ pub struct Canvas {
     mbmp: HBITMAP,
     mold: HGDIOBJ,
     mbits: *mut u32,
+    /// Cam: while set, `surface` draws cards and buttons as glass over it
+    pub glass: Option<Glass>,
+}
+
+/// What glass surfaces show through: the blurred screen under the island
+/// and where this canvas sits on the screen.
+#[derive(Clone)]
+pub struct Glass {
+    pub bd: std::sync::Arc<crate::glass::Backdrop>,
+    pub ox: i32,
+    pub oy: i32,
+    pub veil: f32,
+    pub unit: f32,
 }
 
 impl Drop for Canvas {
@@ -172,7 +185,7 @@ impl Canvas {
             let mold = SelectObject(mdc, mbmp.into());
             SetBkMode(mdc, TRANSPARENT);
             SetTextColor(mdc, COLORREF(0xFFFFFF));
-            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _ })
+            Some(Canvas { w, h, dc, bmp, old, bits: bits as _, mdc, mbmp, mold, mbits: mbits as _, glass: None })
         }
     }
 
@@ -255,6 +268,13 @@ impl Canvas {
 
     /// Square image `img` scaled into an `s`×`s` rounded square at (x, y).
     pub fn image(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32) {
+        self.image_fade(img, x, y, s, r, a, 1.0);
+    }
+
+    /// Like `image`, but from `from` (a fraction of its width) on it fades
+    /// out to the right, so whatever is behind shows through.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_fade(&mut self, img: &Cover, x: f32, y: f32, s: f32, r: f32, a: f32, from: f32) {
         let n = img.n;
         let nf = n as f32;
         let scale = nf / s;
@@ -280,8 +300,12 @@ impl Canvas {
             }
             out
         };
+        let x0 = x + s * from;
+        let span = (s - s * from).max(1.0);
         self.each(x, y, s, s, r, 1.0, |p, d, qx, qy| {
-            let cov = a * (0.5 - d).clamp(0.0, 1.0);
+            let t = ((qx as f32 + 0.5 - x0) / span).clamp(0.0, 1.0);
+            let ramp = 1.0 - t * t * (3.0 - 2.0 * t);
+            let cov = a * ramp * (0.5 - d).clamp(0.0, 1.0);
             if cov <= 0.0 {
                 return;
             }
@@ -299,6 +323,145 @@ impl Canvas {
             let ch = |s: f32, sh: u32| ((s * cov + ((dv >> sh) & 255) as f32 * inv).round() as u32).min(255);
             *p = (ch(acc[0], 24) << 24) | (ch(acc[1], 16) << 16) | (ch(acc[2], 8) << 8) | ch(acc[3], 0);
         });
+    }
+
+    /// Cam, Liquid Glass: a slab of glass over `bd` (the light behind it;
+    /// `ox, oy` is where this canvas sits on the screen). Its edge is a round
+    /// bevel `bevel` px wide; light passing through it bends by Snell's law
+    /// (`thick` is how far the glass sits above what it shows), a little
+    /// differently for red, green and blue, so the rim shows colored fringes.
+    /// Two lights, top-left and a weaker one bottom-right, leave specular
+    /// streaks on the bevel. `veil` darkens the flat middle for the text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn liquid_glass(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, bd: &crate::glass::Backdrop, ox: i32, oy: i32, bevel: f32, thick: f32, veil: f32, a: f32) {
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+        let s = bd.s as f32;
+        let (bw, bh) = (bd.w as f32, bd.h as f32);
+        let chan = |sx: f32, sy: f32, sh: u32| -> f32 {
+            let u = ((sx - bd.x as f32) / s - 0.5).clamp(0.0, bw - 1.0);
+            let v = ((sy - bd.y as f32) / s - 0.5).clamp(0.0, bh - 1.0);
+            let (iu, iv) = (u as i32, v as i32);
+            let (iu1, iv1) = ((iu + 1).min(bd.w - 1), (iv + 1).min(bd.h - 1));
+            let (fu, fv) = (u - iu as f32, v - iv as f32);
+            let g = |i: i32, j: i32| ((bd.px[(j * bd.w + i) as usize] >> sh) & 255) as f32;
+            let top = g(iu, iv) * (1.0 - fu) + g(iu1, iv) * fu;
+            let bot = g(iu, iv1) * (1.0 - fu) + g(iu1, iv1) * fu;
+            top * (1.0 - fv) + bot * fv
+        };
+        let norm = |v: [f32; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        // half-vectors of the two lights with the eye (straight above)
+        let l1 = norm([-0.45, -0.75, 0.55]);
+        let h1 = norm([l1[0], l1[1], l1[2] + 1.0]);
+        let l2 = norm([0.55, 0.65, 0.55]);
+        let h2 = norm([l2[0], l2[1], l2[2] + 1.0]);
+        // 1/n for red, green, blue: blue bends most
+        const ETA: [f32; 3] = [1.0 / 1.44, 1.0 / 1.50, 1.0 / 1.57];
+        self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
+            let cov = a * (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                return;
+            }
+            let (fx, fy) = (qx as f32 + 0.5, qy as f32 + 0.5);
+            // outward normal of the edge nearest this pixel
+            let (dx, dy) = (fx - cx, fy - cy);
+            let (qx2, qy2) = (dx.abs() - hx, dy.abs() - hy);
+            let (nx, ny) = if qx2 > 0.0 && qy2 > 0.0 {
+                let l = (qx2 * qx2 + qy2 * qy2).sqrt().max(1e-3);
+                (qx2 / l * dx.signum(), qy2 / l * dy.signum())
+            } else if qx2 > qy2 {
+                (dx.signum(), 0.0)
+            } else {
+                (0.0, dy.signum())
+            };
+            // a quarter-round bevel: steep at the rim, flat inside
+            let t = ((-d).max(0.0) / bevel.max(1.0)).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                // the flat middle (most of it): straight through, veiled
+                let (sx, sy) = (fx + ox as f32, fy + oy as f32);
+                let u = ((sx - bd.x as f32) / s - 0.5).clamp(0.0, bw - 1.0);
+                let v = ((sy - bd.y as f32) / s - 0.5).clamp(0.0, bh - 1.0);
+                let (iu, iv) = (u as i32, v as i32);
+                let (iu1, iv1) = ((iu + 1).min(bd.w - 1), (iv + 1).min(bd.h - 1));
+                let (fu, fv) = (u - iu as f32, v - iv as f32);
+                let g = |i: i32, j: i32| bd.px[(j * bd.w + i) as usize];
+                let (a00, a10, a01, a11) = (g(iu, iv), g(iu1, iv), g(iu, iv1), g(iu1, iv1));
+                let k = 1.0 - veil;
+                let ch = |sh: u32| {
+                    let c = |q: u32| ((q >> sh) & 255) as f32;
+                    let v = (c(a00) * (1.0 - fu) + c(a10) * fu) * (1.0 - fv) + (c(a01) * (1.0 - fu) + c(a11) * fu) * fv;
+                    ((v * k) as u32).min(255)
+                };
+                over(p, (ch(16) << 16) | (ch(8) << 8) | ch(0), cov);
+                return;
+            }
+            let e = 1.0 - t;
+            let z = (1.0 - e * e).max(0.0).sqrt();
+            let slope = (e / z.max(0.16)).min(6.0);
+            let n = norm([nx * slope, ny * slope, 1.0]);
+            let mut col = [0f32; 3];
+            if slope < 1e-3 {
+                col = [chan(fx + ox as f32, fy + oy as f32, 16), chan(fx + ox as f32, fy + oy as f32, 8), chan(fx + ox as f32, fy + oy as f32, 0)];
+            } else {
+                for (k, sh) in [16u32, 8, 0].iter().enumerate() {
+                    // Snell: the eye's ray (0,0,-1) through a surface with normal n
+                    let eta = ETA[k];
+                    let cosi = n[2];
+                    let kk = 1.0 - eta * eta * (1.0 - cosi * cosi);
+                    let m = eta * cosi - kk.max(0.0).sqrt();
+                    let tv = [m * n[0], m * n[1], -eta + m * n[2]];
+                    let off = thick / (-tv[2]).max(0.2);
+                    col[k] = chan(fx + tv[0] * off + ox as f32, fy + tv[1] * off + oy as f32, *sh);
+                }
+            }
+            // the middle is veiled for the text; the bevel stays clear
+            let v = veil * t * t.sqrt();
+            let dot = |a: [f32; 3], b: [f32; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).max(0.0);
+            let spec = dot(n, h1).powf(60.0) * 1.2 + dot(n, h2).powf(50.0) * 0.6;
+            let fres = (1.0 - n[2]).powf(1.5) * 0.5;
+            let lift = (spec + fres) * 255.0;
+            let px = |c: f32| ((c * (1.0 - v) + lift).clamp(0.0, 255.0)) as u32;
+            over(p, (px(col[0]) << 16) | (px(col[1]) << 8) | px(col[2]), cov);
+        });
+    }
+
+    /// A card, button or chip. Normally a plain rounded fill (`c` at `a`);
+    /// on glass it is a small slab of glass of its own, bending the screen
+    /// under the island at its rim, tinted by `c` when that is a color.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32, a: f32) {
+        let Some(g) = self.glass.clone() else {
+            self.fill_rrect(x, y, w, h, r, c, a);
+            return;
+        };
+        if w < 6.0 || h < 6.0 || a <= 0.0 {
+            self.fill_rrect(x, y, w, h, r, c, a);
+            return;
+        }
+        // how much it shows: the same fade as the plain fill would have
+        let k = (a * 6.0).min(1.0);
+        let bevel = (w.min(h) * 0.24).clamp(2.0 * g.unit, 11.0 * g.unit);
+        self.liquid_glass(x, y, w, h, r, &g.bd, g.ox, g.oy, bevel, bevel * 2.2, g.veil * 0.7, k);
+        if c == 0xFFFFFF {
+            self.fill_rrect(x, y, w, h, r, c, 0.05 * k);
+        } else {
+            // colored glass
+            self.fill_rrect(x, y, w, h, r, c, 0.42 * k);
+        }
+    }
+
+    /// Like `surface` for the cards that fade from one color to another.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface_grad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c1: u32, c2: u32, a: f32) {
+        if self.glass.is_none() {
+            self.fill_rrect_grad(x, y, w, h, r, c1, c2, a);
+            return;
+        }
+        self.surface(x, y, w, h, r, c1, a);
+        self.fill_rrect_grad(x, y, w, h, r, c1, c2, 0.30 * a);
     }
 
     /// Thick line with round ends from (x1, y1) to (x2, y2).

@@ -15,6 +15,7 @@ mod input;
 mod install;
 mod lyrics;
 mod media;
+mod glass;
 mod modes;
 mod notifs;
 mod overlay;

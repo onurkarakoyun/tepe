@@ -40,7 +40,7 @@ fn button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32
         c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, ae);
         c.text(x, y, w, h, label, &f.title, 0x101010, ae, Align::Center);
     } else {
-        c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.11 * ae);
+        c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.11 * ae);
         c.text(x, y, w, h, label, &f.title, WHITE, ae * 0.92, Align::Center);
     }
     hit(hits, x, y, w, h, k);
@@ -48,10 +48,23 @@ fn button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32
 
 /// A round play / pause button centered on (cx, cy).
 #[allow(clippy::too_many_arguments)]
+/// A segment of a small switch: solid white when on, glass (or faint) off.
+fn pill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, ae: f32) {
+    if on {
+        c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.92 * ae);
+    } else {
+        c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.1 * ae);
+    }
+}
+
 fn round_button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, cx: i32, cy: i32, d: i32, glyph: &str, primary: bool, k: Hit, ae: f32) {
     let (x, y) = (cx - d / 2, cy - d / 2);
     let (bg, ba, fg) = if primary { (WHITE, 1.0, 0x101010) } else { (WHITE, 0.14, WHITE) };
-    c.fill_rrect(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
+    if primary {
+        c.fill_rrect(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
+    } else {
+        c.surface(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
+    }
     c.text(x, y, d, d, glyph, &f.small_icon, fg, ae, Align::Center);
     hit(hits, x, y, d, d, k);
 }
@@ -117,7 +130,7 @@ pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
         for (lbl, on, k) in [("Ay", month, Hit::CalView(true)), ("Gün", !month, Hit::CalView(false))] {
             let w = c.measure(lbl, &f.label) + si(18);
             x -= w;
-            c.fill_rrect(x as f32, (hy - si(1)) as f32, w as f32, sh as f32, sh as f32 / 2.0, WHITE, if on { 0.9 } else { 0.1 } * ae);
+            pill(c, x, hy - si(1), w, sh, on, ae);
             c.text(x, hy - si(1), w, sh, lbl, &f.label, if on { 0x101010 } else { WHITE }, ae, Align::Center);
             hit(hits, x, hy - si(1), w, sh, k);
             x -= si(4);
@@ -197,7 +210,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
 
     // ---- Claude: burnt orange
     let x = a.l;
-    c.fill_rrect_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0xD9772F, 0x5A250C, ae);
+    c.surface_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0xD9772F, 0x5A250C, ae);
     c.radial((x + side / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xFFC27A, 0.30 * ae);
     c.text(x + pad, a.t + si(10), side - pad * 2, si(14), "CLAUDE", &f.caps_bold, WHITE, ae * 0.8, Align::Left);
     let jobs = claude::jobs_today();
@@ -209,7 +222,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     let x = a.l + side + gap;
     match cover {
         Some(cv) => c.image_cover(cv, x as f32, a.t as f32, mid as f32, h as f32, r, ae),
-        None => c.fill_rrect_grad(x as f32, a.t as f32, mid as f32, h as f32, r, lerp_color(accent, WHITE, 0.1), lerp_color(accent, BLACK, 0.6), ae),
+        None => c.surface_grad(x as f32, a.t as f32, mid as f32, h as f32, r, lerp_color(accent, WHITE, 0.1), lerp_color(accent, BLACK, 0.6), ae),
     }
     // darker toward the bottom so the title reads
     let shade = (h as f32 * 0.6) as i32;
@@ -238,7 +251,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     let (active, running, rem) = (tm.active(), tm.running(), tm.remaining());
     drop(tm);
     let fm = UI.with(|u| u.borrow().focus_min);
-    c.fill_rrect_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0x5B45D6, 0x1B1546, ae);
+    c.surface_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0x5B45D6, 0x1B1546, ae);
     c.radial((x + side * 2 / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xA996FF, 0.25 * ae);
     c.text(x + pad, a.t + si(10), side - pad * 2, si(14), &upper("Odak"), &f.caps_bold, WHITE, ae * 0.8, Align::Left);
     let big = if active { fmt_dur(rem + Duration::from_millis(999)) } else { format!("{fm}:00") };
@@ -278,11 +291,11 @@ fn big_clock(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a
         // a pencil and a way back to the cards, quietly in the corner
         let d = si(26);
         let x = a.r - d;
-        c.fill_rrect(x as f32, a.t as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.10 * ae);
+        c.surface(x as f32, a.t as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.10 * ae);
         c.text(x, a.t, d, d, "\u{E70F}", &f.small_icon, WHITE, ae * 0.8, Align::Center);
         hit(hits, x, a.t, d, d, Hit::ClockEdit(true));
         let x = x - d - si(6);
-        c.fill_rrect(x as f32, a.t as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.10 * ae);
+        c.surface(x as f32, a.t as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.10 * ae);
         c.text(x, a.t, d, d, "\u{E80A}", &f.small_icon, WHITE, ae * 0.8, Align::Center);
         hit(hits, x, a.t, d, d, Hit::HomeClock(false));
         return;
@@ -294,7 +307,11 @@ fn big_clock(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a
     let cur = clock_font_ix();
     for k in 0..CLOCK_FACES.len() {
         let on = k == cur;
-        c.fill_rrect(x as f32, y1 as f32, cw as f32, ch as f32, sf(8.0), WHITE, if on { 0.95 } else { 0.10 } * ae);
+        if on {
+            c.fill_rrect(x as f32, y1 as f32, cw as f32, ch as f32, sf(8.0), WHITE, 0.95 * ae);
+        } else {
+            c.surface(x as f32, y1 as f32, cw as f32, ch as f32, sf(8.0), WHITE, 0.10 * ae);
+        }
         c.text(x, y1, cw, ch, "12", &clock_font(k, si(15)), if on { 0x101010 } else { WHITE }, ae, Align::Center);
         hit(hits, x, y1, cw, ch, Hit::ClockFont(k as u8));
         x += cw + si(6);
@@ -347,16 +364,19 @@ pub(super) fn music(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
         return;
     }
     match cover {
-        Some(cv) => c.image(cv, ex as f32, 0.0, s, 0.0, ae),
+        Some(cv) => c.image_fade(cv, ex as f32, 0.0, s, 0.0, ae, 0.35),
         None => {
             c.fill_rrect_grad(ex as f32, 0.0, s, s, 0.0, lerp_color(accent, WHITE, 0.15), lerp_color(accent, BLACK, 0.55), ae);
             c.text(ex, 0, s as i32, s as i32, ICON_MUSIC, &f.icon_big, WHITE, ae * 0.5, Align::Center);
         }
     }
-    // fade it out to the right and a little under the status line
-    let bg = cover.map_or(BLACK, |cv| tint_of(cv).0);
-    c.fade_h(ex as f32 + s * 0.42, 0.0, s * 0.58 + 1.0, s, bg, 0.0, ae);
-    c.fade_h(ex as f32, 0.0, s * 0.42 + 1.0, si(28) as f32, BLACK, 0.35 * ae, 0.35 * ae);
+    // the art fades out by itself to the right; a little shade under the status line
+    // fades out both down and to the right, so it leaves no edge
+    let sh = si(42);
+    for row in 0..sh {
+        let k = 1.0 - row as f32 / sh as f32;
+        c.fade_h(ex as f32, row as f32, s * 0.6, 1.0, BLACK, 0.62 * ae * k * k, 0.0);
+    }
 
     let rx = ex + (s * 0.86) as i32;
     let rw = a.r - rx;
@@ -485,7 +505,7 @@ pub(super) fn todo(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
             hit(hits, a.r - xw, y, xw, h, Hit::TodoDel(i));
         }
     }
-    c.fill_rrect(rx as f32, ay as f32, rw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.08 * ae);
+    c.surface(rx as f32, ay as f32, rw as f32, ah as f32, ah as f32 / 2.0, WHITE, 0.08 * ae);
     c.text(rx + si(12), ay, si(20), ah, "\u{E710}", &f.small_icon, WHITE, ae * 0.8, Align::Left);
     c.text(rx + si(34), ay, rw - si(44), ah, "Yapılacak ekle…", &f.sub, WHITE, ae * 0.5, Align::Left);
     let r = RECT { left: rx, top: ay, right: a.r, bottom: ay + ah };
@@ -625,7 +645,7 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
         for (lbl, on, k) in [("Ay", false, Hit::CalView(true)), ("Gün", true, Hit::CalView(false))] {
             let w = c.measure(lbl, &f.label) + si(20);
             x -= w;
-            c.fill_rrect(x as f32, (a.t - si(6)) as f32, w as f32, sh as f32, sh as f32 / 2.0, WHITE, if on { 0.95 } else { 0.1 } * ae);
+            pill(c, x, a.t - si(6), w, sh, on, ae);
             c.text(x, a.t - si(6), w, sh, lbl, &f.label, if on { 0x101010 } else { WHITE }, ae, Align::Center);
             hit(hits, x, a.t - si(6), w, sh, k);
             x -= si(4);
@@ -770,7 +790,7 @@ pub(super) fn claude(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     scroll_text(c, rx, a.t - si(4), rw, si(24), &title, &f.title_big, WHITE, ae, dpi);
     let py = a.t + si(24);
     let ph = a.b - si(30) - py;
-    c.fill_rrect(rx as f32, py as f32, rw as f32, ph as f32, sf(10.0), WHITE, 0.05 * ae);
+    c.surface(rx as f32, py as f32, rw as f32, ph as f32, sf(10.0), WHITE, 0.05 * ae);
     let ip = si(10);
     match &s.diff {
         Some(d) => {
@@ -913,54 +933,144 @@ pub(super) fn clips(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
 pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32) {
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
+    const PICK: u32 = 0x4C9DFF;
     let files = crate::shelf::all();
+    let sel = crate::shelf::selected();
+    // a small pill button in the header; returns where the next one ends
+    let chip = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, right: i32, glyph: &str, label: &str, on: Option<bool>, primary: bool, k: Hit| -> i32 {
+        let h = si(22);
+        let y = a.t - si(6);
+        let gw = if glyph.is_empty() { 0 } else { si(18) };
+        let lw = if label.is_empty() { 0 } else { c.measure(label, &f.label) };
+        let sw = if on.is_some() { si(30) } else { 0 };
+        let w = if lw == 0 { h } else { si(10) + gw + lw + sw + si(10) };
+        let x = right - w;
+        let (bg, ba, fg) = if primary { (PICK, 1.0, WHITE) } else { (WHITE, 0.10, WHITE) };
+        if primary {
+            c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, bg, ba * ae);
+        } else {
+            c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, bg, ba * ae);
+        }
+        if lw == 0 {
+            c.text(x, y, w, h, glyph, &f.small_icon, fg, ae * 0.85, Align::Center);
+        } else {
+            let mut tx = x + si(10);
+            if gw > 0 {
+                c.text(tx, y, gw, h, glyph, &f.small_icon, fg, ae * 0.85, Align::Left);
+                tx += gw;
+            }
+            c.text(tx, y, w, h, label, &f.label, fg, ae * 0.9, Align::Left);
+        }
+        if let Some(on) = on {
+            switch(c, x + w - si(8) - si(22), y + si(5), si(22), si(12), on, ae);
+        }
+        hit(hits, x, y, w, h, k);
+        x - si(6)
+    };
+    let auto = crate::shelf::auto();
+    let mut right = a.r;
+    if !sel.is_empty() {
+        // something is picked: what can be done with it
+        right = chip(c, hits, right, ICON_CLEAR, "", None, false, Hit::ShelfSelNone);
+        right = chip(c, hits, right, "\u{E738}", "Raftan kaldır", None, false, Hit::ShelfRemoveSel);
+        right = chip(c, hits, right, "\u{E72D}", "Gönder", None, false, Hit::ShelfShareAll);
+        right = chip(c, hits, right, "\u{E8C8}", "Kopyala", None, false, Hit::ShelfCopy);
+        chip(c, hits, right, "\u{E8DE}", "Taşı", None, true, Hit::ShelfMove);
+    } else {
+        if !files.is_empty() {
+            right = chip(c, hits, right, "", "Temizle", None, false, Hit::ShelfClear);
+            right = chip(c, hits, right, "\u{E72D}", "Telefona gönder", None, false, Hit::ShelfShareAll);
+        }
+        chip(c, hits, right, "\u{E896}", "İndirilenler", Some(auto), false, Hit::ShelfAuto);
+    }
+
     if files.is_empty() {
         let d = si(54);
         let x = a.l + si(6);
-        let y = a.t + (a.h() - d) / 2 - si(6);
+        let y = a.t + (a.h() - d) / 2 + si(6);
         c.stroke_rrect(x as f32, y as f32, d as f32, d as f32, sf(14.0), sf(1.5), WHITE, 0.3 * ae);
         c.text(x, y, d, d, "\u{E7B8}", &f.icon_big, WHITE, ae * 0.7, Align::Center);
         let tx = x + d + si(18);
         c.text(tx, y - si(4), a.r - tx, si(30), "Dosyaları adaya sürükle", &f.hero, WHITE, ae, Align::Left);
-        c.text(tx, y + si(28), a.r - tx, si(18), "Rafta dururlar; tıklayınca açılırlar. Dosyalar yerinde kalır.", &f.sub, WHITE, ae * 0.55, Align::Left);
+        let sub = if auto { "Buradan istediğin yere sürükle. İndirilenler ve telefondan gelenler de buraya düşer." } else { "Rafta dururlar; buradan istediğin yere sürükleyip bırakabilirsin." };
+        c.text(tx, y + si(28), a.r - tx, si(18), sub, &f.sub, WHITE, ae * 0.55, Align::Left);
         return;
     }
-    // header: how many, and a way to empty it
-    let label = upper(&format!("Raf · {} dosya", files.len()));
-    c.text(a.l, a.t - si(4), a.w() / 2, si(18), &label, &f.caps, WHITE, ae * 0.55, Align::Left);
-    let cw = c.measure("Temizle", &f.label) + si(18);
-    let (bx, by) = (a.r - cw, a.t - si(5));
-    c.fill_rrect(bx as f32, by as f32, cw as f32, si(20) as f32, sf(10.0), WHITE, 0.10 * ae);
-    c.text(bx, by, cw, si(20), "Temizle", &f.label, WHITE, ae * 0.85, Align::Center);
-    hit(hits, bx, by, cw, si(20), Hit::ShelfClear);
+    // the header label: grab it to drag every file (or the picked ones) at once
+    let all_on = sel.len() == files.len();
+    let label = if sel.is_empty() { upper(&format!("Raf · {} dosya", files.len())) } else { upper(&format!("{} seçili", sel.len())) };
+    let lw = c.measure(&label, &f.caps) + si(8);
+    c.text(a.l, a.t - si(6), si(18), si(22), "\u{E76F}", &f.small_icon, WHITE, ae * 0.45, Align::Left);
+    c.text(a.l + si(18), a.t - si(6), lw, si(22), &label, &f.caps, if sel.is_empty() { WHITE } else { PICK }, ae * if sel.is_empty() { 0.6 } else { 1.0 }, Align::Left);
+    hit(hits, a.l, a.t - si(6), lw + si(18), si(22), Hit::ShelfDragAll);
+    // "Tümü": pick everything (or let it all go)
+    let tx = a.l + si(18) + lw + si(4);
+    let tl = if all_on { "Hiçbiri" } else { "Tümünü seç" };
+    let tw0 = c.measure(tl, &f.label) + si(16);
+    c.surface(tx as f32, (a.t - si(6)) as f32, tw0 as f32, si(22) as f32, sf(11.0), WHITE, 0.06 * ae);
+    c.text(tx, a.t - si(6), tw0, si(22), tl, &f.label, WHITE, ae * 0.7, Align::Center);
+    hit(hits, tx, a.t - si(6), tw0, si(22), Hit::ShelfSelAll);
 
-    let top = a.t + si(22);
+    // one row of cards, like a shelf; the wheel slides it
+    let top = a.t + si(24);
     let gap = si(8);
-    let cols = 4;
+    let cols = 6;
     let tw = (a.w() - gap * (cols - 1)) / cols;
-    let th = (a.b - top - gap) / 2;
-    let per = (cols * 2) as usize;
-    let start = (UI.with(|u| u.borrow().list_scroll) * cols as usize).min(files.len().saturating_sub(1) / cols as usize * cols as usize);
-    UI.with(|u| u.borrow_mut().list_len = files.len().saturating_sub(per).div_ceil(cols as usize));
-    for (i, p) in files.iter().enumerate().skip(start).take(per) {
+    let th = a.b - top;
+    let start = UI.with(|u| u.borrow().list_scroll).min(files.len().saturating_sub(cols as usize));
+    UI.with(|u| u.borrow_mut().list_len = files.len().saturating_sub(cols as usize));
+    let d = (th - si(44)).min(tw - si(40)).min(si(84)).max(si(24));
+    for (i, p) in files.iter().enumerate().skip(start).take(cols as usize) {
         let k = (i - start) as i32;
-        let (x, y) = (a.l + (k % cols) * (tw + gap), top + (k / cols) * (th + gap));
+        let (x, y) = (a.l + k * (tw + gap), top);
         let gone = !p.exists();
-        c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, 0.06 * ae);
-        let ic = si(30);
-        c.fill_rrect((x + si(8)) as f32, (y + (th - ic) / 2) as f32, ic as f32, ic as f32, sf(8.0), WHITE, 0.08 * ae);
-        c.text(x + si(8), y + (th - ic) / 2, ic, ic, crate::shelf::glyph(p), &f.icon, WHITE, ae * if gone { 0.35 } else { 0.9 }, Align::Center);
-        let nx = x + si(8) + ic + si(8);
-        let nw = x + tw - si(24) - nx;
-        scroll_text(c, nx, y + th / 2 - si(17), nw, si(18), &crate::shelf::name(p), &f.label, WHITE, ae * if gone { 0.4 } else { 1.0 }, dpi);
-        c.text(nx, y + th / 2 + si(1), nw, si(16), &upper(&crate::shelf::size(p)), &f.caps, if gone { 0xFF8A80 } else { WHITE }, ae * 0.5, Align::Left);
-        let xw = si(20);
-        c.text(x + tw - xw - si(2), y + si(2), xw, xw, ICON_CLEAR, &f.small_icon, WHITE, ae * 0.4, Align::Center);
-        hit(hits, x + tw - xw - si(4), y, xw + si(4), xw + si(4), Hit::ShelfDel(i));
-        // the folder button at the bottom-right corner
-        c.text(x + tw - xw - si(2), y + th - xw - si(2), xw, xw, "\u{E838}", &f.small_icon, WHITE, ae * 0.4, Align::Center);
-        hit(hits, x + tw - xw - si(4), y + th - xw - si(4), xw + si(4), xw + si(4), Hit::ShelfReveal(i));
+        let on = sel.contains(p);
+        let dim = if gone { 0.4 } else { 1.0 };
+        if on {
+            c.surface(x as f32, y as f32, tw as f32, th as f32, sf(14.0), PICK, 0.22 * ae);
+            c.stroke_rrect(x as f32 + 0.5, y as f32 + 0.5, tw as f32 - 1.0, th as f32 - 1.0, sf(14.0), sf(1.5), PICK, 0.9 * ae);
+        } else {
+            c.surface(x as f32, y as f32, tw as f32, th as f32, sf(14.0), WHITE, 0.06 * ae);
+        }
+        let (ix, iy) = (x + (tw - d) / 2, y + si(10));
+        match crate::shelf::thumb(p) {
+            Some(cv) => c.image(&cv, ix as f32, iy as f32, d as f32, sf(10.0), ae * dim),
+            None => {
+                c.surface(ix as f32, iy as f32, d as f32, d as f32, sf(10.0), WHITE, 0.08 * ae);
+                c.text(ix, iy, d, d, crate::shelf::glyph(p), &f.icon_big, WHITE, ae * 0.8 * dim, Align::Center);
+            }
+        }
+        let name = crate::shelf::name(p);
+        let (nx, nw, ny) = (x + si(6), tw - si(12), iy + d + si(5));
+        if c.measure(&name, &f.label) > nw {
+            scroll_text(c, nx, ny, nw, si(18), &name, &f.label, WHITE, ae * dim, dpi);
+        } else {
+            c.text(nx, ny, nw, si(18), &name, &f.label, WHITE, ae * dim, Align::Center);
+        }
+        c.text(nx, ny + si(17), nw, si(14), &upper(&crate::shelf::size(p)), &f.caps, if gone { 0xFF8A80 } else { WHITE }, ae * 0.5, Align::Center);
+        // top-left: the pick circle; top-right: take it off the shelf
+        let b = si(16);
+        let (cx, cy) = ((x + si(6) + b / 2) as f32, (y + si(6) + b / 2) as f32);
+        if on {
+            c.fill_rrect(cx - b as f32 / 2.0, cy - b as f32 / 2.0, b as f32, b as f32, b as f32 / 2.0, PICK, ae);
+            c.text(x + si(6), y + si(6), b, b, "\u{E73E}", &f.small_icon, WHITE, ae, Align::Center);
+        } else {
+            c.stroke_rrect(cx - b as f32 / 2.0, cy - b as f32 / 2.0, b as f32, b as f32, b as f32 / 2.0, sf(1.5), WHITE, 0.45 * ae);
+        }
+        hit(hits, x, y, b + si(12), b + si(12), Hit::ShelfSel(i));
+        c.text(x + tw - b - si(6), y + si(6), b, b, ICON_CLEAR, &f.small_icon, WHITE, ae * 0.45, Align::Center);
+        hit(hits, x + tw - b - si(10), y, b + si(10), b + si(12), Hit::ShelfDel(i));
+        if sel.len() == 1 && on && !gone {
+            // just one picked: a way to find it in its folder
+            c.text(x + si(6), y + si(8) + b, b, b, "\u{E838}", &f.small_icon, WHITE, ae * 0.6, Align::Center);
+            hit(hits, x, y + b + si(8), b + si(12), b + si(6), Hit::ShelfReveal(i));
+        }
         hit(hits, x, y, tw, th, Hit::ShelfOpen(i));
+    }
+    // more than fit: how many are further along
+    let more = files.len().saturating_sub(start + cols as usize);
+    if more > 0 {
+        c.text(a.r - si(60), a.b - si(16), si(56), si(14), &format!("+{more}"), &f.caps, WHITE, ae * 0.55, Align::Right);
     }
 }
 
@@ -986,7 +1096,7 @@ pub(super) fn modes(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     for i in 0..4 {
         let y = a.t + i as i32 * rh;
         if i == sel {
-            c.fill_rrect(a.l as f32, y as f32, lw as f32, (rh - si(4)) as f32, sf(10.0), WHITE, 0.10 * ae);
+            c.surface(a.l as f32, y as f32, lw as f32, (rh - si(4)) as f32, sf(10.0), WHITE, 0.10 * ae);
         }
         c.text(a.l + si(8), y, si(22), rh - si(4), md::GLYPHS[i], &f.small_icon, WHITE, ae * if i == sel { 1.0 } else { 0.6 }, Align::Center);
         c.text(a.l + si(36), y, lw - si(60), rh - si(4), md::NAMES[i], &f.title, WHITE, ae * if i == sel { 1.0 } else { 0.7 }, Align::Left);
