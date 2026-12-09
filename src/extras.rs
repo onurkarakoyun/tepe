@@ -509,11 +509,21 @@ fn calendar_url() -> Option<String> {
     }
 }
 
+fn local_ics_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Tepe").join("takvim.ics"))
+}
+
+fn local_ics() -> Option<String> {
+    let s = std::fs::read_to_string(local_ics_path()?).ok()?;
+    s.contains("BEGIN:VCALENDAR").then_some(s)
+}
+
 pub fn has_calendar() -> bool {
-    unsafe {
+    let reg = unsafe {
         let mut size = 0u32;
         RegGetValueW(HKEY_CURRENT_USER, KEY, w!("CalendarUrl"), RRF_RT_REG_BINARY, None, None, Some(&mut size)) == ERROR_SUCCESS
-    }
+    };
+    reg || local_ics_path().is_some_and(|p| p.exists())
 }
 
 static WAKE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
@@ -531,7 +541,8 @@ pub fn spawn_calendar() {
     std::thread::spawn(move || loop {
         if !state::paused() {
             let urls = calendar_urls();
-            if !urls.is_empty() {
+            let local = local_ics();
+            if !urls.is_empty() || local.is_some() {
                 let mut all = Vec::new();
                 let mut info = Vec::new();
                 for (i, url) in urls.iter().enumerate() {
@@ -544,11 +555,16 @@ pub fn spawn_calendar() {
                         Err(e) => info.push(Err(e)),
                     }
                 }
+                if let Some(ics) = &local {
+                    let mut ev = upcoming(ics);
+                    ev.iter_mut().for_each(|e| e.cal = urls.len());
+                    all.extend(ev);
+                }
                 all.sort_by_key(|e| (e.day, e.min.unwrap_or(-1)));
                 all.truncate(3000);
                 // one broken link shouldn't hide the others
                 let first_err = info.iter().find_map(|r| r.as_ref().err().cloned());
-                let ok = info.iter().any(|r| r.is_ok());
+                let ok = info.iter().any(|r| r.is_ok()) || local.is_some();
                 *EVENTS.lock().unwrap() = Some(all);
                 *CAL_ERROR.lock().unwrap() = if ok { None } else { first_err };
                 *CAL_INFO.lock().unwrap() = info;

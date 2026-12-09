@@ -208,12 +208,119 @@ fn import_file(path: &std::path::Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Pulls todos, notes, and calendar written into a packaged (MSIX) app's
+/// redirected AppData copy back into the real `%APPDATA%\Tepe` folder.
+pub fn pull_package_copies() {
+    // inside a package its copy *is* what this Tepe sees as AppData
+    if in_package() {
+        return;
+    }
+    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+    let real = std::path::PathBuf::from(appdata).join("Tepe");
+    let _ = std::fs::create_dir_all(&real);
+    let Ok(rd) = std::fs::read_dir(std::path::PathBuf::from(local).join("Packages")) else { return };
+    let pkgs: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path().join("LocalCache").join("Roaming").join("Tepe")).filter(|p| p.is_dir()).collect();
+    if redirected() {
+        return;
+    }
+    for pkg in pkgs {
+        if pkg == real {
+            continue;
+        }
+        let pkg_todo = pkg.join("yapilacaklar.json");
+        if let Ok(pkg_text) = std::fs::read_to_string(&pkg_todo) {
+            if let Ok(serde_json::Value::Array(pkg_arr)) = serde_json::from_str::<serde_json::Value>(&pkg_text) {
+                let real_todo = real.join("yapilacaklar.json");
+                // a real list that can't be read is left alone, not replaced
+                let mut real_arr = match std::fs::read_to_string(&real_todo) {
+                    Err(_) => Vec::new(),
+                    Ok(s) => match serde_json::from_str::<serde_json::Value>(&s) {
+                        Ok(serde_json::Value::Array(a)) => a,
+                        _ => continue,
+                    },
+                };
+                let mut changed = false;
+                for item in pkg_arr {
+                    if let Some(existing) = real_arr.iter_mut().find(|r| {
+                        r["text"] == item["text"] && r["due"] == item["due"] && r["time"] == item["time"]
+                    }) {
+                        if item["done"].as_bool() == Some(true) && existing["done"].as_bool() != Some(true) {
+                            existing["done"] = serde_json::Value::Bool(true);
+                            changed = true;
+                        }
+                    } else {
+                        real_arr.push(item);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if let Ok(json) = serde_json::to_string_pretty(&real_arr) {
+                        let tmp = real.join("yapilacaklar.json.tmp");
+                        if std::fs::write(&tmp, json).is_ok() {
+                            let _ = std::fs::rename(&tmp, &real_todo);
+                        }
+                    }
+                }
+                let done_path = pkg.join("yapilacaklar.json.aktarildi");
+                let _ = std::fs::remove_file(&done_path);
+                let _ = std::fs::rename(&pkg_todo, &done_path);
+            }
+        }
+        let pkg_notes = pkg.join("notlar.txt");
+        if let Ok(pkg_text) = std::fs::read_to_string(&pkg_notes) {
+            if !pkg_text.trim().is_empty() {
+                let real_notes = real.join("notlar.txt");
+                let real_text = std::fs::read_to_string(&real_notes).unwrap_or_default();
+                if real_text.trim().is_empty() {
+                    let _ = std::fs::write(&real_notes, &pkg_text);
+                } else if !real_text.contains(&pkg_text) {
+                    let _ = std::fs::write(&real_notes, format!("{real_text}\n{pkg_text}"));
+                }
+                let done_notes = pkg.join("notlar.txt.aktarildi");
+                let _ = std::fs::remove_file(&done_notes);
+                let _ = std::fs::rename(&pkg_notes, &done_notes);
+            }
+        }
+        let pkg_ics = pkg.join("takvim.ics");
+        if let Ok(pkg_md) = std::fs::metadata(&pkg_ics) {
+            let real_ics = real.join("takvim.ics");
+            let should_copy = match std::fs::metadata(&real_ics).and_then(|m| m.modified()) {
+                Ok(real_t) => pkg_md.modified().is_ok_and(|pkg_t| pkg_t > real_t),
+                Err(_) => true,
+            };
+            if should_copy {
+                let _ = std::fs::copy(&pkg_ics, &real_ics);
+            }
+            let _ = std::fs::remove_file(&pkg_ics);
+        }
+    }
+}
+
 /// True inside a packaged (MSIX) app's container, where the registry and
 /// AppData are a private copy that the normal Tepe never sees.
 pub fn in_package() -> bool {
     let mut len = 0u32;
     // ERROR_INSUFFICIENT_BUFFER: there is a package name to give
     unsafe { windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName(&mut len, None) == ERROR_INSUFFICIENT_BUFFER }
+}
+
+/// True when this Tepe's AppData is quietly redirected into a packaged app's
+/// copy (started from such an app, even without a package identity): a file
+/// written to %APPDATA%\Tepe then shows up in one of those copies.
+pub fn redirected() -> bool {
+    let (Some(appdata), Some(local)) = (std::env::var_os("APPDATA"), std::env::var_os("LOCALAPPDATA")) else { return false };
+    let real = std::path::PathBuf::from(appdata).join("Tepe");
+    let _ = std::fs::create_dir_all(&real);
+    let probe = format!(".yoklama-{}", std::process::id());
+    if std::fs::write(real.join(&probe), b"").is_err() {
+        return false;
+    }
+    let found = std::fs::read_dir(std::path::PathBuf::from(local).join("Packages"))
+        .map(|rd| rd.flatten().any(|e| e.path().join("LocalCache").join("Roaming").join("Tepe").join(&probe).exists()))
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(real.join(&probe));
+    found
 }
 
 /// Starts the logon task (outside any container); true when it ran.

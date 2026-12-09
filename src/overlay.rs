@@ -5380,7 +5380,7 @@ pub fn run() {
         }
         // started from inside a packaged app (its registry and AppData are a
         // private copy): run the normal Tepe instead, through the logon task
-        if state::in_package() && std::env::var_os("TEPE_NO_INSTALL").is_none() && state::run_task() {
+        if (state::in_package() || state::redirected()) && std::env::var_os("TEPE_NO_INSTALL").is_none() && state::run_task() {
             return;
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -5388,6 +5388,7 @@ pub fn run() {
         crate::crash::install();
         state::migrate();
         state::import_pending();
+        state::pull_package_copies();
         claude::refresh_hook_path();
         // the exe may have moved: keep the start-with-Windows entry pointing at it
         // (on a thread: schtasks takes a moment)

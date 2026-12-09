@@ -41,7 +41,11 @@ pub fn all() -> Vec<Todo> {
 fn save(ts: &[Todo]) {
     let a: Vec<Value> = ts.iter().map(|t| json!({"text": t.text, "due": t.due, "time": t.time, "done": t.done, "told": t.told})).collect();
     if let Some(p) = path() {
-        let _ = std::fs::write(p, serde_json::to_string_pretty(&a).unwrap_or_default());
+        // written aside, then swapped in: a kill mid-write can't empty the list
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, serde_json::to_string_pretty(&a).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
     }
     state::post(state::WM_APP_UPDATE);
 }

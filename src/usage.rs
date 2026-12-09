@@ -229,10 +229,32 @@ pub fn limits_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Tepe").join("limitler.json"))
 }
 
+/// Picks the newest `limitler.json` across `%APPDATA%\Tepe` and any packaged app copy.
+pub fn limits_read_path() -> Option<PathBuf> {
+    let real = limits_path()?;
+    let mut best: Option<(SystemTime, PathBuf)> = std::fs::metadata(&real)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|t| (t, real.clone()));
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if let Ok(rd) = std::fs::read_dir(PathBuf::from(local).join("Packages")) {
+            for e in rd.flatten() {
+                let p = e.path().join("LocalCache").join("Roaming").join("Tepe").join("limitler.json");
+                if let Ok(t) = std::fs::metadata(&p).and_then(|m| m.modified()) {
+                    if best.as_ref().is_none_or(|(bt, _)| t > *bt) {
+                        best = Some((t, p));
+                    }
+                }
+            }
+        }
+    }
+    Some(best.map_or(real, |(_, p)| p))
+}
+
 /// Puts Claude's own limits (when it has reported them lately) over the
 /// estimates.
 fn apply_limits(u: &mut Usage) {
-    let Some(text) = limits_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
+    let Some(text) = limits_read_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
     let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
     let now = now_unix();
     let num = |k: &str| v[k].as_f64();
