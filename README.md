@@ -1,193 +1,237 @@
 <div align="center">
 
-<img src="assets/tepe.png" width="96" alt="Tepe logosu">
+<img src="assets/tepe.png" width="104" alt="Tepe">
 
 # Tepe
 
-**Windows için ekranın tepesinde yaşayan, camdan bir ada.**
+### Windows için ekranın tepesinde yaşayan, camdan bir ada
 
-Çalan şarkı, Claude Code, takvim, canlı skorlar, yapılacaklar, hava ve küçük araçlar. Hepsi ekranın üst ortasında, fareyi götürünce açılan tek bir adada. Pencere değiştirmeden, sekme açmadan bir bakışta.
+Çalan şarkı, Claude Code, ajanda, canlı skorlar, yapılacaklar ve hava durumu.<br>
+Hepsi ekranın üst ortasında, fareyi götürünce açılan tek bir adada.
 
-[![Son sürüm](https://img.shields.io/github/v/release/onurkarakoyun/tepe?label=s%C3%BCr%C3%BCm&color=F7B08C)](https://github.com/onurkarakoyun/tepe/releases/latest)
-![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows)
-![Rust](https://img.shields.io/badge/Rust-saf%20Win32-B7410E?logo=rust)
-![Bellek](https://img.shields.io/badge/bellek-~22%20MB-5BD68A)
+[![Son sürüm](https://img.shields.io/github/v/release/onurkarakoyun/tepe?label=s%C3%BCr%C3%BCm&style=flat-square&color=F7B08C)](https://github.com/onurkarakoyun/tepe/releases/latest)
+[![Derleme](https://img.shields.io/github/actions/workflow/status/onurkarakoyun/tepe/release.yml?style=flat-square&label=derleme)](https://github.com/onurkarakoyun/tepe/actions)
+![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square&logo=windows)
+![Rust](https://img.shields.io/badge/Rust-saf%20Win32-B7410E?style=flat-square&logo=rust)
+![Boyut](https://img.shields.io/badge/exe-1%2C4%20MB-555?style=flat-square)
+![Bellek](https://img.shields.io/badge/bellek-~22%20MB-5BD68A?style=flat-square)
 
-### [⬇ tepe.exe'yi indir](https://github.com/onurkarakoyun/tepe/releases/latest/download/tepe.exe)
+<a href="https://github.com/onurkarakoyun/tepe/releases/latest/download/tepe.exe"><b>⬇&nbsp; tepe.exe'yi indir</b></a>
+&nbsp;·&nbsp; <a href="#özellikler">Özellikler</a>
+&nbsp;·&nbsp; <a href="#claude-code">Claude Code</a>
+&nbsp;·&nbsp; <a href="#kurulum">Kurulum</a>
+&nbsp;·&nbsp; <a href="#geliştirme">Geliştirme</a>
 
-<img src="assets/screens/home.png" width="700" alt="Tepe: Genel sekmesi">
+<br>
+
+<img src="assets/screens/home.png" width="780" alt="Tepe, Genel sekmesi">
 
 </div>
 
-## Tepe ne işe yarar?
+<br>
 
-Gün içinde sürekli küçük şeylere bakarız: hangi şarkı çalıyor, Claude bitti mi, izin mi bekliyor, sıradaki ders ne zaman, maç kaç kaç, şarj ne durumda. Her biri için bir pencere açmak, sekme aramak ya da telefona uzanmak akışı böler.
+## Neden Tepe?
 
-Tepe bunları tek yere toplar. Ekranın üstünde, kapalıyken neredeyse görünmeyen küçük bir çentik durur. Fareyi götürünce açılır, çekince kapanır. Önemli bir şey olduğunda (Claude izin istediğinde, gol olduğunda, bir yapılacağın zamanı geldiğinde) kendisi açılıp haber verir.
+Gün boyunca küçük şeylere bakmak için işimizi bölüyoruz: hangi şarkı çalıyor, Claude bitti mi, izin mi bekliyor, sıradaki ders ne zaman, maç kaç kaç, kulaklığın şarjı ne durumda. Her biri ayrı bir pencere, ayrı bir sekme ya da telefona uzanmak demek.
 
-- **Hafif:** saf Rust ve Win32. Tarayıcı, Electron ya da .NET yok. Tek bir ~1,3 MB exe. Ortalama ~22 MB bellek (paylaşılan Windows kitaplıklarıyla birlikte çalışma kümesi ~55 MB) ve boştayken %0,2 civarı işlemci.
-- **Kurulum yok:** exe'yi çalıştırınca kendini kurar, güncellemeleri kendisi indirir.
-- **Verin sende:** ayarlar, notlar, yapılacaklar ve takvim bilgisayarında kalır. Tepe'nin bir sunucusu ya da hesabı yok.
+Tepe bunları tek yere toplar. Kapalıyken ekranın üstünde neredeyse görünmeyen küçük bir çentiktir. Fareyi götürünce açılır, çekince kapanır. Önemli bir şey olduğunda (Claude izin istediğinde, favori takımın gol attığında, bir yapılacağın zamanı geldiğinde) kendisi açılıp haber verir.
 
-## İçindekiler
+<table>
+<tr>
+<td width="33%" valign="top">
 
-- [Görünüm](#görünüm)
-- [Sekmeler](#sekmeler)
-- [Araçlar](#araçlar)
-- [Claude Code ile çalışmak](#claude-code-ile-çalışmak)
-- [Kurulum](#kurulum)
-- [İlk ayarlar](#ilk-ayarlar)
-- [Kısayollar](#kısayollar)
-- [Güncelleme ve kaldırma](#güncelleme-ve-kaldırma)
-- [Sorun giderme](#sorun-giderme)
-- [Geliştirme](#geliştirme)
+**Hafif**<br>
+Saf Rust ve Win32. Tarayıcı motoru, Electron ya da .NET yok. Tek bir 1,4 MB exe, ortalama ~22 MB bellek, boştayken %0,2 civarı işlemci.
 
-## Görünüm
+</td>
+<td width="33%" valign="top">
 
-**Camdan ada.** Ada, arkasındaki ekranı canlı olarak alıp buzlu cam gibi bulanıklaştırır, kenarlarında mercek gibi büker. Kenarda ince bir ışık çizgisi, altta sıcak bir yansıma var. Arkadaki pencere değiştikçe ada da anında değişir.
+**Kurulumsuz**<br>
+Exe'yi çalıştırınca kendini kurar, yönetici izni istemez. Yeni sürümleri kendisi bulur ve tek tıkla günceller.
 
-**Sıvı cam hareketler.** Seçili sekme bir sekmeden ötekine yayla kayar. Yolda cam bir merceğe dönüşüp altından geçtiği simgeleri büyütür, varınca yerine oturur. Aynı hareket her yerde var:
-- Gün/Ay, Tümü/Canlı/Favoriler gibi seçicilerde seçim kayarak gider.
-- Anahtarların topuzu geçerken merceğe şişer.
-- Kaydırıcı tutamağı basılı tutulunca rayı büken geniş bir merceğe açılır.
-- Butonlar fare üstüne gelince ve basınca hafifçe şişer.
-- Sekme içindeki sayfalar kayarak gelir.
+</td>
+<td width="33%" valign="top">
 
-**Nova.** Adanın içindeki iki göz, Tepe'nin maskotu. Müzik çalarken sallanır, Claude çalışırken etrafa bakınır, arada göz kırpar.
+**Verin sende**<br>
+Ayarlar, notlar, yapılacaklar ve takvimler bilgisayarında kalır. Tepe'nin sunucusu, hesabı ya da izleme kodu yok.
 
-**Görev çubuğu şeridi.** Görev çubuğunun yanında çalan şarkının kapağı ve kablosuz cihazların ince pil çizgileri durur. Şarjdayken yeşil, yarıdaysa sarı, doluysa beyaz, azaldıkça kırmızı. Pil düşünce iki aşamada uyarır.
+</td>
+</tr>
+</table>
 
-Tam ekran bir oyun ya da video açıldığında Tepe kendiliğinden gizlenir.
+## Özellikler
 
-<details open>
-<summary><b>Ekran görüntüleri</b></summary>
+### Camdan ada
 
-| Genel | Müzik |
+Ada arkasındaki ekranı canlı olarak alır, buzlu cam gibi bulanıklaştırır ve kenarlarında mercek gibi büker. Kenarda ince bir ışık çizgisi, altta sıcak bir yansıma durur. Arkadaki pencere değiştikçe ada da anında değişir.
+
+Hareketler sıvı cam gibidir:
+- Seçili sekme yayla kayar. Yolda bir merceğe dönüşüp altından geçtiği simgeleri büyütür, varınca yerine oturur.
+- Gün/Ay ya da Tümü/Canlı/Favoriler gibi seçicilerde seçim kayarak gider.
+- Anahtarların topuzu geçerken şişer, kaydırıcı tutamağı basılı tutulunca rayı büken bir merceğe açılır.
+- Butonlar fare üstüne gelince ve basınca hafifçe şişer, sayfalar kayarak gelir.
+
+Adanın içindeki iki göz Tepe'nin maskotu **Nova**'dır. Müzik çalarken sallanır, Claude çalışırken etrafa bakınır, arada göz kırpar.
+
+### Sekmeler
+
+| | Sekme | Ne yapar |
+|:-:|---|---|
+| 🏠 | **Genel** | Günün özeti: Claude'un bugünkü işi, çalan şarkı, açık yapılacaklar ve sıradaki etkinlik. Kartlar sayılarına göre genişliğini ayarlar. Saate tıklayınca yazı tipi ve rengi seçilebilen büyük bir saate döner. |
+| ✳️ | **Claude** | Açık Claude Code oturumları, adımları ve değişen satırlar. Boşken 5 saatlik ve haftalık limitler. [Ayrıntılar ↓](#claude-code) |
+| 🎵 | **Müzik** | Spotify, tarayıcı ya da Windows'a şarkı bildiren her uygulama: kapak, kontroller, sürüklenebilir zaman çizelgesi, şarkının kendi ses seviyesi, zamanlı sözler. |
+| ⏱️ | **Odak** | Cetvelden süre seçilen odak sayacı. Bitince bildirim gönderir. |
+| 📅 | **Ajanda** | Günün etkinlikleri zaman çizgisinde, Gün ve Ay görünümü. Birden çok Google/iCloud takvimi, Türkiye resmî tatilleri. |
+| 📋 | **Pano** | Kopyalanan yazı ve resimlerin geçmişi. Tıklayınca yeniden kopyalanır. |
+| ✅ | **Yapılacak** | Tarihli ya da tarihsiz liste. Yazıp Enter'a basınca gün ve saat seçilir, zamanı gelince hatırlatır. |
+| 🗂️ | **Raf** | Adaya bırakılan dosyalar burada bekler, sonra istediğin yere sürüklenir. İndirilenler'e gelen dosyalar isteğe bağlı olarak kendiliğinden düşer. |
+| 🌙 | **Modlar** | İş, Ders, Uyku ve Oyun profilleri. Her birinin bir odak süresi ve üç anahtarı var: bildirimleri engelle, yalnızca Claude ulaşsın, müzik çalmaya devam etsin. Bitince her şey eski haline döner. |
+| ⚽ | **Futbol** | Lige göre canlı skorlar, maç sayfası (özet, istatistik, sahada ilk 11) ve takım sayfası. Favori takım gol atınca ada kapalıyken bile gol efekti çıkar. |
+| ⛅ | **Hava** | Hissedilen sıcaklık, nem, rüzgâr, UV, gün doğumu ve batımı. Saatlik ve 7 günlük tahmin. |
+| 💻 | **Sistem** | CPU, GPU, VRAM, RAM, disk ve ağ. |
+| 🎧 | **Cihazlar** | Kablosuz kulaklık, klavye ve fare pilleri (Razer, SteelSeries, HyperX, Bluetooth). |
+| 🔔 | **Bildirim** | Tepe'nin söylediği her şey sırayla: goller, kartlar, Claude, sayaç, yapılacaklar. |
+| 📝 | **Notlar** | Hızlı not defteri. |
+
+İstemediğin sekmeleri Ayarlar › Düzen'den gizleyebilir, sırasını değiştirebilirsin.
+
+### Gol bildirimi
+
+Takip ettiğin bir takım gol attığında ada kapalıyken bile açılır: önce **GOOOL!**, ardından iki takımın logosuyla yeni skor. Kartlar, ilk 11'ler ve maç sonu da bildirim olarak gelir.
+
+<p align="center"><img src="assets/screens/goal.png" width="780" alt="Gol bildirimi"></p>
+
+### Görev çubuğu ve kısayollar
+
+Görev çubuğunun yanında çalan şarkının kapağı ve kablosuz cihazların ince pil çizgileri durur. Şarjdayken yeşil, yarıdaysa sarı, azaldıkça kırmızıdır; pil düşünce iki aşamada uyarır. Tam ekran bir oyun ya da video açıldığında Tepe kendiliğinden gizlenir.
+
+| Kısayol | İş |
 |---|---|
-| <img src="assets/screens/home.png" alt="Genel"> | <img src="assets/screens/music.png" alt="Müzik"> |
-| **Claude** | **Ajanda** |
-| <img src="assets/screens/claude.png" alt="Claude"> | <img src="assets/screens/calendar.png" alt="Ajanda"> |
+| `Ctrl` `Alt` `N` | Adayı açık sabitle |
+| `Ctrl` `Alt` `C` | Uyanık tut (bilgisayar ve ekran uyumaz) |
+| `Ctrl` `Alt` `S` | Ekran alıntısı |
+| `Ctrl` `Alt` `P` | Farenin altındaki rengi `#RRGGBB` olarak kopyala |
+| `Ctrl` `Alt` `K` | Hesap makinesi (`1,5 × 2` gibi Türkçe yazım, sonuç panoya) |
+| `Ctrl` `Alt` `R` | Ses kaydı (Belgeler › Tepe Ses Kayıtları) |
+| Orta tık | Sonraki şarkı |
+
+## Ekran görüntüleri
+
+| Claude | Müzik |
+|:-:|:-:|
+| <img src="assets/screens/claude.png" alt="Claude"> | <img src="assets/screens/music.png" alt="Müzik"> |
+| **Ajanda** | **Modlar** |
+| <img src="assets/screens/calendar.png" alt="Ajanda"> | <img src="assets/screens/modes.png" alt="Modlar"> |
 | **Futbol** | **Maç sayfası** |
 | <img src="assets/screens/football.png" alt="Futbol"> | <img src="assets/screens/match.png" alt="Maç sayfası"> |
 | **Hava · saatlik** | **Hava · 7 gün** |
 | <img src="assets/screens/weather.png" alt="Hava, saatlik"> | <img src="assets/screens/weather2.png" alt="Hava, 7 gün"> |
-| **Araçlar** | **Modlar** |
-| <img src="assets/screens/tools.png" alt="Araçlar"> | <img src="assets/screens/modes.png" alt="Modlar"> |
 | **Odak** | **Raf** |
 | <img src="assets/screens/timer.png" alt="Odak"> | <img src="assets/screens/tray.png" alt="Raf"> |
 | **Sistem** | **Cihazlar** |
 | <img src="assets/screens/system.png" alt="Sistem"> | <img src="assets/screens/devices.png" alt="Cihazlar"> |
-| **Yapılacak** | |
-| <img src="assets/screens/todo.png" alt="Yapılacak"> | |
+| **Yapılacak** | **Genel** |
+| <img src="assets/screens/todo.png" alt="Yapılacak"> | <img src="assets/screens/home.png" alt="Genel"> |
+
+### Ayarlar
+
+Ayarlar adanın sağ üstündeki **•••** ile, bildirim alanındaki Tepe simgesiyle ya da Tepe'yi ikinci kez çalıştırarak açılır. Ayarlar açıkken ada da açık kalır, her değişiklik anında görünür.
+
+| Görünüm | Düzen |
+|:-:|:-:|
+| <img src="assets/screens/settings-appearance.png" alt="Ayarlar: Görünüm"> | <img src="assets/screens/settings-layout.png" alt="Ayarlar: Düzen"> |
+| **Takvim** | **Futbol** |
+| <img src="assets/screens/settings-calendar.png" alt="Ayarlar: Takvim"> | <img src="assets/screens/settings-football.png" alt="Ayarlar: Futbol"> |
+| **Claude Code** | **Genel** |
+| <img src="assets/screens/settings-claude.png" alt="Ayarlar: Claude Code"> | <img src="assets/screens/settings-general.png" alt="Ayarlar: Genel"> |
+
+| Sayfa | Neler var |
+|---|---|
+| **Görünüm** | Nerede ve hangi ekranda görüneceği, ada boyutu, dil (Türkçe / English), cam ya da klasik arayüz, vurgu rengi |
+| **İçerik** | Albüm kapağı, pil şeritleri, şarkı sözleri, düşük pil bildirimi, pano geçmişi boyutu |
+| **Takvim** | Google/iCloud takvimlerini iCal adresiyle ekleme, Türkiye resmî tatilleri |
+| **Claude Code** | Claude Code'a bağlanma, Claude bildirimleri |
+| **Cihazlar** | Pili gösterilecek kablosuz cihazlar |
+| **Futbol** | Favori takımlar, takip edilen ligler, gol efektini deneme |
+| **Düzen** | Sekmeleri gizleme ve sıralama, Genel kartlarının sırası ve boyutu |
+| **Genel** | Windows ile başlat, güncellemeler, oyunlarda gizlen, çıkış |
+
+## Claude Code
+
+Tepe, [Claude Code](https://claude.com/claude-code) ile yan yana çalışmak için tasarlandı. Ayarlar › Claude Code › **Claude Code'a bağla** ile:
+
+- **Ne yaptığını görürsün.** Claude çalışırken adanın kenarı renklenir. Claude sekmesinde hangi projede ne yaptığı (okuyor, düzenliyor, komut çalıştırıyor, test ediyor) ve değişen satırlar görünür.
+- **İzni adadan verirsin.** Claude izin istediğinde ada kendiliğinden açılır: hangi proje, hangi araç, ne yapılacak. Altında **İzin ver** ve **Reddet** durur. 30 saniye içinde cevap vermezsen Tepe çekilir ve Claude kendi penceresiyle sorar. Hiçbir şey kendiliğinden onaylanmaz.
+- **Bitince haber alırsın.** İş bitince bildirim gelir, Genel'deki "bugünkü iş" sayacı artar.
+- **Limitlerini görürsün.** 5 saatlik ve haftalık kullanım yüzdesi, ne zaman yenileneceği ve son 7 günün grafiği. Claude Code'a terminalden giriş yaptıysan (`claude`, ardından `/login`) değerler doğrudan Anthropic'ten gelir. Giriş yoksa yerel kayıtlardan tahmin edilir ve **TAHMİNİ** diye işaretlenir.
+
+<details>
+<summary><b>Nasıl çalışır, güvenli mi?</b></summary>
+
+<br>
+
+- Tepe, `~/.claude/settings.json` dosyasına kendi hook'larını ekler. Önce yedek alır, diğer ayarlarına dokunmaz. Bağlantıyı aynı sayfadan kaldırabilirsin.
+- Durum bildiren hook'lar **async** çalışır, Claude'u hiç bekletmez. Yalnızca izin hook'u adadan gelecek cevabı en fazla 30 saniye bekler.
+- İzin isteği bilgisayarın içindeki yerel bir boruyla (named pipe) iletilir. Boru ağdan gelen bağlantıları reddeder, hook da yalnızca kurulu Tepe'nin kendisiyle konuşur. Başka bir program araya girip senin yerine onay veremez.
+- Limit sorgusunda Claude Code'un giriş anahtarı yalnızca `api.anthropic.com`'a gider. Kaydedilmez, başka bir yere gönderilmez.
+- `target` klasöründen çalışan geliştirme derlemeleri Claude hook'larına dokunmaz.
 
 </details>
 
-## Sekmeler
-
-Sekmeler adanın altındaki çubukta. İstemediklerini Ayarlar › Düzen'den gizleyebilirsin.
-
-| Sekme | Ne gösterir |
-|---|---|
-| **Genel** | Bir bakışta gün: Claude'un bugünkü işi, çalan şarkı, açık yapılacaklar ve sıradaki takvim etkinliği. Kartlar sayılarına göre kendi genişliğini ayarlar. Başlıktaki saate tıklayınca yazı tipi, boyutu ve rengi seçilebilen büyük bir saate döner. |
-| **Müzik** | Spotify, tarayıcı ya da Windows'a şarkı bildiren her uygulama: kapak, oynat/duraklat/ileri/geri, sürüklenebilir zaman çizelgesi, şarkının kendi ses seviyesi ve zamanlı sözler. |
-| **Claude** | Açık Claude Code oturumları: ne yaptığı (okuyor, düzenliyor, test ediyor), son adımları, değişen satırlar. Boşken 5 saatlik ve haftalık kullanım limitleri. |
-| **Odak** | Cetvelden süre seçilen odak sayacı. Bitince bildirim gönderir. |
-| **Ajanda** | Günün etkinlikleri zaman çizgisinde, Gün/Ay görünümü. Birden çok Google/iCloud takvimi (iCal), Türkiye resmî tatilleri ve yerel bir takvim dosyası. |
-| **Pano** | Kopyaladığın yazı ve resimlerin geçmişi. Tıklayınca yeniden kopyalanır. |
-| **Notlar** | Hızlı not defteri. |
-| **Futbol** | Lige göre gruplanmış canlı skorlar, Tümü/Canlı/Favoriler. Maç sayfası (özet, istatistik, sahada ilk 11) ve takım sayfası. Favori takımın gol atınca ada kapalıyken bile takım logolarıyla büyük bir gol efekti çıkar. |
-| **Bildirim** | Tepe'nin sana söylediği her şey sırayla: goller, kartlar, ilk 11'ler, Claude, sayaç, yapılacaklar. |
-| **Sistem** | CPU, GPU, VRAM, RAM, disk ve ağ kullanımı. |
-| **Cihazlar** | Kablosuz kulaklık, klavye ve fare pilleri (Razer, SteelSeries, HyperX, Bluetooth). |
-| **Hava** | Hissedilen sıcaklık, nem, rüzgâr, UV, gün doğumu ve batımı. Saatlik ve 7 günlük tahmin. |
-| **Yapılacak** | Tarihli ya da tarihsiz liste. Yazıp Enter'a basınca tarih (Bugün, Yarın, ‹ gün ›) ve saat seçilir, zamanı gelince bildirim gelir. |
-| **Raf** | Adanın üstüne bırakılan dosyalar burada bekler. Sonra sürükleyip istediğin yere bırakır, kopyalar ya da taşırsın. Dosyalar yerinden oynamaz, yalnızca yolları tutulur. İstersen İndirilenler'e gelen dosyalar da kendiliğinden rafa düşer. |
-| **Modlar** | İş, Ders, Uyku ve Oyun profilleri. Her birinin bir odak süresi ve üç anahtarı var: dikkat dağıtanları (Windows bildirimlerini) engelle, bana yalnızca Claude ulaşsın, müziğim çalmaya devam etsin. Başlat'a basınca uygulanır, süre bitince ya da Bitir'e basınca her şey eski haline döner. |
-
-## Araçlar
-
-Araçlar sekmesindeki küçük işler. Bir kısmının kısayolu da var.
-
-| Araç | Ne yapar |
-|---|---|
-| **Uyanık tut** | Bilgisayarın ve ekranın uyumasını engeller. Tekrar basınca normale döner. `Ctrl+Alt+C` |
-| **Ekran görüntüsü** | Windows'un ekran alıntısı aracını açar: bölge, pencere ya da tam ekran. `Ctrl+Alt+S` |
-| **Renk seçici** | Farenin altındaki rengi `#RRGGBB` olarak panoya kopyalar. `Ctrl+Alt+P` |
-| **Hesap makinesi** | Adada açılan tek satırlık hesap, Türkçe yazımla (`1,5 × 2`), parantez ve yüzde dahil. Sonuç panoya kopyalanır. `Ctrl+Alt+K` |
-| **Kronometre** | Başlat, durdur, sıfırla. |
-| **Ses kaydı** | Mikrofondan kayıt alır, Belgeler › Tepe Ses Kayıtları'na kaydeder. `Ctrl+Alt+R` |
-| **Ekran kaydı** | Öndeki pencereyi Xbox Game Bar'ın kaydedicisiyle kaydeder (Win+Alt+R). |
-| **Ping** | 1.1.1.1'e iki saniyede bir ping atıp internet gecikmesini gösterir. |
-| **Ses karıştırıcı** | Açık her uygulamanın sesi ayrı ayrı, sessize alma dahil. |
-| **Oyun kütüphanesi** | Steam ve Epic'te kurulu oyunlar. Tıklayınca kendi başlatıcısıyla açılır. |
-| **Adayı sabitle** | Ada fareyi çekince kapanmasın, açık kalsın. `Ctrl+Alt+N` |
-| **Panoyu temizle** | Pano geçmişini siler. |
-
-## Claude Code ile çalışmak
-
-Tepe, [Claude Code](https://claude.com/claude-code) ile birlikte çalışmak için yapıldı. Bağlandığında (Ayarlar › Claude Code › *Claude Code'a bağla*):
-
-- **Ne yaptığını görürsün.** Claude çalışırken adanın kenarı renklenir. Claude sekmesinde hangi projede ne yaptığını (okuyor, düzenliyor, komut çalıştırıyor, test ediyor) ve değişen satırları görürsün.
-- **İzni adadan verirsin.** Claude bir şey için izin istediğinde ada kendiliğinden açılır: hangi projede, hangi aracın ne yapacağı yazar, altında **İzin ver** ve **Reddet** durur. 30 saniye içinde cevap vermezsen Tepe çekilir ve Claude kendi onay penceresiyle sorar. Hiçbir şey kendiliğinden onaylanmaz.
-- **Bitince haber alırsın.** İş bitince bildirim gelir, "bugünkü iş" sayacı artar.
-- **Limitleri görürsün.** 5 saatlik ve haftalık kullanım yüzdeleri ve ne zaman yenileneceği. Claude Code'a terminalden giriş yaptıysan (`claude`, ardından `/login`) değerler doğrudan Anthropic'ten okunur. Giriş yoksa yerel kayıtlardan tahmin edilir ve "TAHMİNİ" diye işaretlenir.
-
-Nasıl bağlanır: Tepe, `~/.claude/settings.json` dosyasına kendi hook'larını ekler (önce yedek alır, diğer ayarlarına dokunmaz). Durumu bildiren hook'lar **async** çalışır ve Claude'u hiç bekletmez. Yalnızca izin hook'u adadan gelecek cevabı en fazla 30 saniye bekler.
-
-Güvenlik: İzin isteği yalnızca bilgisayar içindeki yerel bir boruyla (named pipe) iletilir. Hook yalnızca kurulu Tepe'nin kendisiyle konuşur; başka bir program araya girip senin yerine onay veremez. Limit sorgusunda Claude Code'un giriş anahtarı yalnızca Anthropic'in sunucusuna (`api.anthropic.com`) gider. Kaydedilmez, başka bir yere gönderilmez.
-
 ## Kurulum
 
-Kurulum programı yok, tek bir `tepe.exe` var. Windows 11, 64 bit. (Windows 10'da da çalışır, ama Segoe Fluent simgeleri olmadığı için bazı simgeler boş görünür.)
+> **Gereken:** Windows 11, 64 bit. Windows 10'da da çalışır, ama Segoe Fluent simgeleri olmadığı için bazı simgeler boş görünür.
 
-1. **İndir:** [Releases](https://github.com/onurkarakoyun/tepe/releases/latest) sayfasından en son `tepe.exe`'yi indir.
-2. **Çalıştır:** indirdiğin dosyaya çift tıkla.
-   - Windows SmartScreen *"Windows bilgisayarınızı korudu"* derse **Ek bilgi › Yine de çalıştır**'a bas. Exe imzalı olmadığı için bu uyarı çıkar.
-3. **Kendini kurar:** Tepe kendini `%LOCALAPPDATA%\Programs\Tepe\` klasörüne kopyalar, Masaüstü ve Başlat menüsüne **Tepe** kısayolu ekler ve oradan açılır. İndirdiğin dosyayı artık silebilirsin.
-4. **Ada belirir:** ekranın üst ortasında küçük bir çentik görürsün. Üzerine gelince açılır, sekmeler alttaki çubuktadır.
-5. **Windows ile başlat:** Ayarlar › Genel › *Windows ile başlat*. Tepe, oturum açılınca çalışan bir Görev Zamanlayıcı görevi kurar (yönetici izni gerekmez).
+1. [Releases](https://github.com/onurkarakoyun/tepe/releases/latest) sayfasından son **`tepe.exe`**'yi indir ve çift tıkla.
+2. SmartScreen *"Windows bilgisayarınızı korudu"* derse **Ek bilgi › Yine de çalıştır**'a bas. Exe imzalı olmadığı için bu uyarı çıkar.
+3. Tepe kendini `%LOCALAPPDATA%\Programs\Tepe\` klasörüne kurar, Masaüstü'ne ve Başlat menüsüne kısayol ekler. İndirdiğin dosyayı silebilirsin.
+4. Ekranın üst ortasında küçük bir çentik belirir. Fareyi üzerine götür.
+5. İstersen Ayarlar › Genel › **Windows ile başlat**'ı aç. Tepe oturum açılınca çalışan bir görev kurar, yönetici izni gerekmez.
 
-Ayarları açmak için: adanın sağ üstündeki •••, bildirim alanındaki Tepe simgesi ya da Tepe'yi ikinci kez çalıştırmak.
+### İlk ayarlar
 
-## İlk ayarlar
+Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 
-Hepsi isteğe bağlı, Tepe bunlar olmadan da çalışır.
-
-| Ne | Nerede | Nasıl |
-|---|---|---|
-| **Takvim** | Ayarlar › Takvim | Google Takvim › Ayarlar › soldan takvimi seç › *iCal biçimindeki gizli adres*'i kopyala, *Takvim ekle*. Her takvim için tekrarla. Türkiye resmî tatilleri ayrıca açılabilir. |
-| **Futbol** | Ayarlar › Futbol | Ligleri seç, favori takımlarını ekle (ör. *Galatasaray*). Anahtar gerekmez. *Gol efektini dene* ile örnek bir gol oynatılır. |
-| **Claude Code** | Ayarlar › Claude Code | *Claude Code'a bağla*. Ayrıntısı [yukarıda](#claude-code-ile-çalışmak). |
-| **Görünüm** | Ayarlar › Görünüm | Cam görünüm, vurgu rengi, ada boyutu, hangi ekranda gösterileceği, dil (Türkçe / English). |
-| **Düzen** | Ayarlar › Düzen | Sekmeleri gizle, sırala. Ayarlar açıkken ada açık kalır, değişiklik anında görünür. |
-
-## Kısayollar
-
-| Kısayol | İş |
+| | Nasıl |
 |---|---|
-| `Ctrl+Alt+C` | Uyanık tut |
-| `Ctrl+Alt+S` | Ekran görüntüsü |
-| `Ctrl+Alt+P` | Renk seçici |
-| `Ctrl+Alt+K` | Hesap makinesi |
-| `Ctrl+Alt+R` | Ses kaydı |
-| `Ctrl+Alt+N` | Adayı açık sabitle |
-| Orta tık | Sonraki şarkı |
+| **Takvim** | Google Takvim › Ayarlar › takvimi seç › *iCal biçimindeki gizli adres*'i kopyala. Tepe › Ayarlar › Takvim › *Takvim ekle*. |
+| **Futbol** | Ayarlar › Futbol: ligleri seç, favori takımlarını ekle. Anahtar gerekmez. |
+| **Claude Code** | Ayarlar › Claude Code › *Claude Code'a bağla*. Gerçek limitler için terminalde bir kez `claude` → `/login`. |
 
-## Güncelleme ve kaldırma
+### Güncelleme ve kaldırma
 
-- **Güncelle:** Tepe açılıştan bir dakika sonra ve günde iki kez yeni sürüme kendisi bakar, çıkınca bildirim gönderir. Ayarlar › Genel › *Güncellemeleri denetle* ile elle de bakabilirsin. Yeni sürüm varsa düğme *Güncelle* olur. Basınca Tepe son `tepe.exe`'yi indirir, kendini kapatıp yenisiyle açılır. Ayarlar, takvimler, notlar ve yapılacaklar korunur.
-- **Kaldır:** Ayarlar › Genel › *Windows ile başlat*'ı kapat, Ayarlar › Claude Code'dan bağlantıyı kaldır, sonra *Çıkış*. Ardından `%LOCALAPPDATA%\Programs\Tepe` klasörünü ve kısayolları sil. Ayarları da silmek istersen: `HKCU\Software\Tepe` kayıt defteri anahtarı ve `%APPDATA%\Tepe` klasörü.
+- **Güncelleme:** Tepe açılıştan bir dakika sonra ve günde iki kez yeni sürüme bakar, bulunca bildirim gönderir. Ayarlar › Genel › *Güncelle* yeni exe'yi indirir ve Tepe'yi yeniden açar. Ayarlar, takvimler, notlar ve yapılacaklar korunur.
+- **Kaldırma:** Ayarlar › Genel'de *Windows ile başlat*'ı kapat, Claude Code bağlantısını kaldır, *Çıkış*'a bas. Ardından `%LOCALAPPDATA%\Programs\Tepe` klasörünü ve kısayolları sil. Ayarları da silmek için: `HKCU\Software\Tepe` ve `%APPDATA%\Tepe`.
 
 ## Sorun giderme
 
-- **Ada görünmüyor:** tam ekran bir oyun ya da video açıksa Tepe gizlenir (Ayarlar › Genel › *Oyunlarda gizlen*). Bildirim alanındaki simgeden ayarları açabilirsin.
-- **Claude limitleri "TAHMİNİ" yazıyor:** Claude Code'a terminalden giriş yapılmamış. Bir terminalde `claude` yazıp `/login` ile giriş yap. Birkaç dakika içinde gerçek değerler gelir.
-- **Yapılacaklar ya da ayarlar kayboldu gibi:** Tepe'yi paketli (Microsoft Store/MSIX) bir uygulamanın içinden başlatırsan Windows onu o uygulamanın özel bir kopyasına yazdırır. Tepe bunu fark edip kendini normal yoldan yeniden açar, o kopyada kalanları da açılışta asıl dosyalarla birleştirir.
-- **Çöktü:** Windows onu yeniden başlatır. Nerede çöktüğü `%LOCALAPPDATA%\Tepe\cokme.txt`'ye yazılır. Bu dosyayla bir [issue](https://github.com/onurkarakoyun/tepe/issues) açabilirsin.
+<details>
+<summary><b>Ada görünmüyor</b></summary>
+
+Tam ekran bir oyun ya da video açıksa Tepe gizlenir (Ayarlar › Genel › *Oyunlarda gizlen*). Bildirim alanındaki Tepe simgesinden ayarları açabilirsin.
+</details>
+
+<details>
+<summary><b>Claude limitleri "TAHMİNİ" yazıyor</b></summary>
+
+Claude Code'a terminalden giriş yapılmamış. Bir terminalde `claude` yazıp `/login` ile giriş yap; birkaç dakika içinde gerçek değerler gelir.
+</details>
+
+<details>
+<summary><b>Ayarlar ya da yapılacaklar kaybolmuş gibi</b></summary>
+
+Tepe paketli (Microsoft Store/MSIX) bir uygulamanın içinden başlatılırsa Windows onu o uygulamanın özel bir kopyasına yazdırır. Tepe bunu fark edip kendini normal yoldan yeniden açar ve o kopyada kalanları açılışta asıl dosyalarla birleştirir.
+</details>
+
+<details>
+<summary><b>Tepe çöktü</b></summary>
+
+Windows onu yeniden başlatır. Nerede çöktüğü `%LOCALAPPDATA%\Tepe\cokme.txt`'ye yazılır. Bu dosyayla bir [issue](https://github.com/onurkarakoyun/tepe/issues) açabilirsin.
+</details>
 
 ## Geliştirme
 
-Gerekenler: [Rust](https://rustup.rs) (stable, `x86_64-pc-windows-msvc`) ve Visual Studio Build Tools'tan **C++ ile masaüstü geliştirme** (MSVC bağlayıcısı ve Windows SDK; `rc.exe` logoyu exe'ye gömer).
+**Gerekenler:** [Rust](https://rustup.rs) (stable, `x86_64-pc-windows-msvc`) ve Visual Studio Build Tools'tan *C++ ile masaüstü geliştirme* (MSVC bağlayıcısı ve Windows SDK; `rc.exe` simgeyi exe'ye gömer).
 
 ```powershell
 git clone https://github.com/onurkarakoyun/tepe
@@ -196,56 +240,61 @@ cargo build --release
 .\target\release\tepe.exe
 ```
 
-`target` içinden çalışan derlemeler kendini kurmaz, açılış görevine ve Claude hook'larına dokunmaz. Böylece kurulu sürümü bozmadan denenebilir (aynı anda yalnızca bir Tepe çalışır, önce kurulu olanı kapat). Testler: `cargo test`.
+`target` klasöründen çalışan derlemeler kendini kurmaz, açılış görevine ve Claude hook'larına dokunmaz; kurulu sürümü bozmadan denenebilir. Aynı anda yalnızca bir Tepe çalışır, önce kurulu olanı kapat. Testler için `cargo test`.
 
-Yeni sürüm yayınlamak: `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, `git push origin main v0.x.y`. GitHub Actions exe'yi derleyip Releases'a ekler.
+**Sürüm yayınlamak:** `Cargo.toml`'daki sürümü artır, `git tag v0.x.y`, `git push origin main v0.x.y`. GitHub Actions exe'yi derleyip Releases'a ekler.
 
-### Kod haritası
+<details>
+<summary><b>Kod haritası</b></summary>
 
-| Dosya | Ne yapar |
+| Dosya | Görevi |
 |---|---|
-| `main.rs` | Giriş. `tepe.exe hook`, `permit` ve `statusline` Claude Code için çalışır |
+| `main.rs` | Giriş noktası. `tepe.exe hook` ve `tepe.exe permit` Claude Code için çalışır |
 | `overlay.rs` | Ada ve şerit pencereleri, sekmeler, çizim, fare, kısayollar |
-| `neo.rs` | Yeni görünümün sekme sayfaları (Genel, Müzik, Claude, Ajanda, Raf, Modlar…) |
+| `neo.rs` | Sekme sayfaları (Genel, Müzik, Claude, Ajanda, Raf, Modlar, izin kartı…) |
 | `motion.rs` | Yaylar, kayan seçim merceği, anahtar ve buton hareketleri |
-| `canvas.rs` | Katmanlı pencereler için 2B çizici: yuvarlak kutu, gölge, cam kırılması, mercek, GDI yazı |
-| `glass.rs` | Adanın arkasındaki ekranı canlı alıp buzlu cama çevirir |
+| `canvas.rs` | Katmanlı pencereler için 2B çizici: yuvarlak kutu, gölge, cam kırılması, mercek, yazı |
+| `glass.rs` | Adanın arkasındaki ekranı alıp buzlu cama çevirir |
 | `settings_win.rs` | Ayarlar penceresi |
-| `state.rs` | Paylaşılan durum, HKCU ayarları, paketli uygulama kopyalarının birleştirilmesi |
-| `media.rs` / `lyrics.rs` | Çalan şarkı (Windows medya oturumu) ve lrclib.net sözleri |
-| `audio.rs` | Bilgisayarın ve uygulamaların ses seviyesi |
-| `extras.rs` | Sayaç, pano geçmişi, notlar, takvim (iCal), hava durumu |
-| `todo.rs` | Yapılacaklar: kayıt, zamanı gelince bildirim |
-| `shelf.rs` | Raf |
-| `modes.rs` | Modlar: İş, Ders, Uyku, Oyun |
-| `notifs.rs` | Bildirim geçmişi |
-| `football.rs` | Skorlar, maç ayrıntısı, takım sayfası, gol efekti |
-| `games.rs` | Steam ve Epic oyun kütüphanesi |
-| `tools.rs` | Araçlar (uyanık tut, renk, hesap makinesi, kronometre, ses kaydı) |
-| `claude.rs` | Claude Code hook'ları ve oturum durumu |
-| `permit.rs` | Claude izin isteklerini adadan cevaplama (yerel boru) |
-| `usage.rs` | Claude limitleri: Anthropic'ten ya da yerel kayıtlardan tahmin |
-| `taskbar.rs` | Görev çubuğu şeridi |
-| `battery.rs` / `hid.rs` | Kablosuz cihaz pilleri (HID ve Bluetooth) |
-| `sysmon.rs` | CPU, GPU, RAM, disk, ağ |
-| `http.rs` | WinHTTP ile küçük HTTP istemcisi |
-| `i18n.rs` | Arayüz dili (Türkçe / English) |
-| `input.rs` | Not, yapılacak, hesap ve ayar kutuları için tek satırlık yazı kutusu |
-| `install.rs` / `update.rs` | Tek dosyadan kurulum, GitHub Releases'tan güncelleme |
-| `crash.rs` | Çökme kaydı |
+| `state.rs` | Paylaşılan durum, HKCU ayarları |
+| `media.rs` · `lyrics.rs` · `audio.rs` | Çalan şarkı, lrclib.net sözleri, ses seviyeleri |
+| `extras.rs` | Sayaç, pano, notlar, takvim (iCal), hava durumu |
+| `todo.rs` · `shelf.rs` · `modes.rs` · `notifs.rs` | Yapılacaklar, Raf, Modlar, bildirim geçmişi |
+| `football.rs` | Skorlar, maç ve takım sayfaları, gol efekti |
+| `claude.rs` · `permit.rs` · `usage.rs` | Claude Code hook'ları, adadan izin, limitler |
+| `taskbar.rs` · `battery.rs` · `hid.rs` | Görev çubuğu şeridi, kablosuz cihaz pilleri |
+| `sysmon.rs` · `tools.rs` · `games.rs` | Sistem ölçümleri, kısayol araçları, oyun kütüphanesi |
+| `http.rs` · `i18n.rs` · `input.rs` | WinHTTP istemcisi, arayüz dili, yazı kutusu |
+| `install.rs` · `update.rs` · `crash.rs` | Kurulum, güncelleme, çökme kaydı |
 
-### Hata ayıklama
+</details>
 
-- `TEPE_PREVIEW=home|music|claude|timer|calendar|clipboard|notes|tools|tools2|mixer|games|football|match|team|lineup|notifs|weather|weather2|todo|tray|modes|system|devices`: ada o sekmede açık başlar.
-- `TEPE_GOAL=1`: 3 sn sonra gol efektini oynatır.
-- `TEPE_SETTINGS_PAGE=0..9`: ayarlar o sayfada açılır.
-- `TEPE_GESTURE=0..10`: göz animasyonlarından birini tekrarlar.
-- `TEPE_HOOK_LOG=<dosya>`: hook verisini ve izin hook'unun neden cevap vermediğini dosyaya yazar.
-- `TEPE_NO_INSTALL=1`: exe kendini kurmaz.
+<details>
+<summary><b>Hata ayıklama değişkenleri</b></summary>
 
-### Pil protokolleri
+| Değişken | Etkisi |
+|---|---|
+| `TEPE_PREVIEW=<sekme>` | Ada o sekmede açık başlar: `home`, `music`, `claude`, `timer`, `calendar`, `todo`, `tray`, `modes`, `football`, `match`, `weather`, `weather2`, `system`, `devices`, `notifs`… |
+| `TEPE_GOAL=1` | 3 sn sonra gol efektini oynatır (`TEPE_GOAL=<ev id>,<dep id>` logolarla) |
+| `TEPE_SETTINGS_PAGE=0..9` | Ayarlar o sayfada açılır |
+| `TEPE_GESTURE=0..10` | Nova'nın animasyonlarından birini tekrarlar |
+| `TEPE_HOOK_LOG=<dosya>` | Hook verisini ve izin hook'unun neden cevap vermediğini yazar |
+| `TEPE_NO_INSTALL=1` | Exe kendini kurmaz |
 
-- Razer: OpenRazer'ın 90 baytlık feature report'u (sınıf 0x07, komut 0x80/0x84).
-- SteelSeries Apex Pro Mini: 0xFFC1 koleksiyonunun input report'u (`00 12 VV`), BatteryHub projesinden.
-- HyperX Cloud III Wireless: 0xFF13 koleksiyonuna `66 89` output report'u, yanıtın 4. baytı.
-- Bluetooth: Windows'un aygıt özelliği `{104EA319-6EE2-4701-BD47-8DDBF425BBE5},2`.
+</details>
+
+<details>
+<summary><b>Pil protokolleri</b></summary>
+
+- **Razer:** OpenRazer'ın 90 baytlık feature report'u (sınıf `0x07`, komut `0x80`/`0x84`).
+- **SteelSeries Apex Pro Mini:** `0xFFC1` koleksiyonunun input report'u (`00 12 VV`), BatteryHub projesinden.
+- **HyperX Cloud III Wireless:** `0xFF13` koleksiyonuna `66 89` output report'u, yanıtın 4. baytı.
+- **Bluetooth:** Windows'un aygıt özelliği `{104EA319-6EE2-4701-BD47-8DDBF425BBE5},2`.
+
+</details>
+
+<br>
+
+<div align="center">
+<sub>Rust ve saf Win32 ile yapıldı.</sub>
+</div>
