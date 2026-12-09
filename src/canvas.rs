@@ -511,10 +511,107 @@ impl Canvas {
             let spec = dot(n, h1).powi(60) * 1.2 + dot(n, h2).powi(50) * 0.6;
             let nz = (1.0 - n[2]).max(0.0);
             let fres = nz * nz.sqrt() * 0.5;
-            let lift = (spec + fres) * 255.0;
-            let px = |c: f32| ((c * (1.0 - v) + lift).clamp(0.0, 255.0)) as u32;
-            over(p, (px(col[0]) << 16) | (px(col[1]) << 8) | px(col[2]), cov);
+            let (right, left) = (nx.max(0.0), (-nx).max(0.0));
+            let (down, up) = (ny.max(0.0), (-ny).max(0.0));
+            let rim_w = 1.2f32;
+            let rim_line = 1.0 - smoothstep(0.0, rim_w * 1.6, (d + rim_w * 1.8).abs());
+            let studio = right * right * 0.9 + down * down * 0.2 + left * left * 0.55 + up * up * 0.9;
+            let rim = rim_line * studio * 0.55;
+            let k = smoothstep(0.72, 0.98, e) * down * 0.08;
+            let lift = (spec + fres + rim) * 255.0;
+            let px = |c: f32, ex: f32| ((c * (1.0 - v) + lift + ex).clamp(0.0, 255.0)) as u32;
+            over(p, (px(col[0], 255.0 * k) << 16) | (px(col[1], 235.0 * k) << 8) | px(col[2], 219.0 * k), cov);
         });
+    }
+
+    /// Glass lens refracting the canvas's own pixels already drawn under it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lens(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, mag: f32, bend: f32, a: f32) {
+        if a <= 0.0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+        let pad = (bend.abs() + 4.0).ceil();
+        let (sx0, sy0, sx1, sy1) = self.bounds(x, y, w, h, pad);
+        let (sw, sh_i) = (sx1 - sx0, sy1 - sy0);
+        if sw <= 0 || sh_i <= 0 {
+            return;
+        }
+        let mut src = Vec::with_capacity((sw * sh_i) as usize);
+        {
+            let cw = self.w;
+            let px = self.px();
+            for row in sy0..sy1 {
+                let off = (row * cw + sx0) as usize;
+                src.extend_from_slice(&px[off..off + sw as usize]);
+            }
+        }
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (hx, hy) = (w / 2.0 - r, h / 2.0 - r);
+        let bevel = (w.min(h) * 0.42).max(1.0);
+        let inv_mag = 1.0 / (1.0 + mag);
+        let sample_ch = |sx: f32, sy: f32, sh: u32| -> f32 {
+            let u = (sx - sx0 as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
+            let v = (sy - sy0 as f32 - 0.5).clamp(0.0, (sh_i - 1) as f32);
+            let (iu, iv) = (u as i32, v as i32);
+            let (iu1, iv1) = ((iu + 1).min(sw - 1), (iv + 1).min(sh_i - 1));
+            let (fu, fv) = (u - iu as f32, v - iv as f32);
+            let g = |i: i32, j: i32| ((src[(j * sw + i) as usize] >> sh) & 255) as f32;
+            let top = g(iu, iv) * (1.0 - fu) + g(iu1, iv) * fu;
+            let bot = g(iu, iv1) * (1.0 - fu) + g(iu1, iv1) * fu;
+            top * (1.0 - fv) + bot * fv
+        };
+        self.each(x, y, w, h, r, 1.0, |p, d, qx, qy| {
+            let cov = a * (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                return;
+            }
+            let (fx, fy) = (qx as f32 + 0.5, qy as f32 + 0.5);
+            let (dx, dy) = (fx - cx, fy - cy);
+            let (qx2, qy2) = (dx.abs() - hx, dy.abs() - hy);
+            let (nx, ny) = if qx2 > 0.0 && qy2 > 0.0 {
+                let l = (qx2 * qx2 + qy2 * qy2).sqrt().max(1e-3);
+                (qx2 / l * dx.signum(), qy2 / l * dy.signum())
+            } else if qx2 > qy2 {
+                (dx.signum(), 0.0)
+            } else {
+                (0.0, dy.signum())
+            };
+            let t = (-d / bevel).clamp(0.0, 1.0);
+            let e = 1.0 - t;
+            let bx = cx + dx * inv_mag;
+            let by = cy + dy * inv_mag;
+            let off = if t < 1.0 { e.powf(1.6) * bend } else { 0.0 };
+            let gx = bx - nx * off;
+            let gy = by - ny * off;
+            let sr = sample_ch(bx - nx * off * 1.12, by - ny * off * 1.12, 16);
+            let sg = sample_ch(gx, gy, 8);
+            let sb = sample_ch(bx - nx * off * 0.88, by - ny * off * 0.88, 0);
+            let sa = sample_ch(gx, gy, 24);
+
+            let (right, left) = (nx.max(0.0), (-nx).max(0.0));
+            let (down, up) = (ny.max(0.0), (-ny).max(0.0));
+            let rim_w = 1.2f32;
+            let rim_line = 1.0 - smoothstep(0.0, rim_w * 1.6, (d + rim_w * 1.8).abs());
+            let studio = right * right * 0.9 + down * down * 0.2 + left * left * 0.55 + up * up * 0.9;
+            let white = rim_line * studio * 0.55 + e.powi(6) * 0.35;
+            let caustic = smoothstep(0.72, 0.98, e) * down * 0.08;
+            let hxr = (d + bevel * 0.45) / (bevel * 0.26);
+            let ring = (-hxr * hxr).exp();
+            let ring_mul = 1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * 0.1 * 1.5;
+
+            let rr = (sr * ring_mul + (white + caustic) * 255.0).clamp(0.0, 255.0);
+            let gg = (sg * ring_mul + white * 255.0 + caustic * 235.0).clamp(0.0, 255.0);
+            let bb = (sb * ring_mul + white * 255.0 + caustic * 219.0).clamp(0.0, 255.0);
+            // premultiplied: no channel may exceed alpha
+            let aa = sa.max(rr).max(gg).max(bb).clamp(0.0, 255.0);
+
+            let inv = 1.0 - (aa / 255.0) * cov;
+            let dv = *p;
+            let ch = |s: f32, sh: u32| ((s * cov + ((dv >> sh) & 255) as f32 * inv).round() as u32).min(255);
+            *p = (ch(aa, 24) << 24) | (ch(rr, 16) << 16) | (ch(gg, 8) << 8) | ch(bb, 0);
+        });
+        self.fill_rrect(x, y, w, h, r, 0xFFFFFF, 0.06 * a);
     }
 
     /// A card, button or chip. Normally a plain rounded fill (`c` at `a`);
@@ -1008,6 +1105,13 @@ fn utf16_capped(s: &str) -> Vec<u16> {
     }
     t
 }
+/// Smooth Hermite interpolation between `edge0` and `edge1`.
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// 0 at an edge, rising smoothly to 1 at `w` px in (1 everywhere if `w` is 0).
 fn edge_ramp(d: f32, w: f32) -> f32 {
     if w <= 0.0 {

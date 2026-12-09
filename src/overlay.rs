@@ -297,6 +297,10 @@ struct Ui {
     tab_drawn: Tab,
     tab_prev: Tab,
     tab_at: Option<Instant>,
+    tab_lens: (Spring, Spring, Spring),
+    tab_lens_t: Option<Instant>,
+    tab_lens_init: bool,
+    tab_lens_moving: bool,
     face_on: bool,
     blink_until: Option<Instant>,
     /// a little idle animation of the eyes and when it started
@@ -351,6 +355,10 @@ struct Ui {
     /// a slider being dragged (its rect and kind) and where it is now, 0..1
     drag: Option<(RECT, Hit)>,
     drag_val: f32,
+    slider_press: Spring,
+    slider_t: Option<Instant>,
+    slider_rect: RECT,
+    slider_moving: bool,
     /// the new look: the focus length picked on the ruler, the calendar's month view
     focus_min: u64,
     cal_month: bool,
@@ -383,6 +391,10 @@ impl Default for Ui {
             tab_drawn: Tab::Home,
             tab_prev: Tab::Home,
             tab_at: None,
+            tab_lens: (Spring::default(), Spring::default(), Spring::default()),
+            tab_lens_t: None,
+            tab_lens_init: false,
+            tab_lens_moving: false,
             face_on: false,
             blink_until: None,
             gesture: None,
@@ -416,6 +428,10 @@ impl Default for Ui {
             todo_draft: None,
             cal_sel: None,
             drag_val: 0.0,
+            slider_press: Spring::default(),
+            slider_t: None,
+            slider_rect: RECT::default(),
+            slider_moving: false,
             focus_min: 25,
             cal_month: false,
             notice: None,
@@ -1069,6 +1085,40 @@ fn render_strip(h: HWND, e: &Env) -> bool {
 
 // ---- island -----------------------------------------------------------------
 
+#[derive(Clone, Copy, Default)]
+pub struct Spring {
+    pub x: f32,
+    pub v: f32,
+}
+
+impl Spring {
+    /// Analytical damped spring step; returns true while still moving.
+    fn step(&mut self, target: f32, omega: f32, zeta: f32, dt: f32) -> bool {
+        let dt = dt.min(0.05);
+        let d = self.x - target;
+        if zeta > 0.9995 {
+            let b = self.v + omega * d;
+            let e = (-omega * dt).exp();
+            self.x = target + (d + b * dt) * e;
+            self.v = (self.v - omega * b * dt) * e;
+        } else {
+            let wd = omega * (1.0 - zeta * zeta).sqrt();
+            let b = (self.v + zeta * omega * d) / wd;
+            let e = (-zeta * omega * dt).exp();
+            let (s, c) = (wd * dt).sin_cos();
+            let xp = (d * c + b * s) * e;
+            self.x = target + xp;
+            self.v = e * wd * (b * c - d * s) - zeta * omega * xp;
+        }
+        let settled = (self.x - target).abs() < 5e-4 * target.abs().max(1.0) && self.v.abs() < 0.005;
+        if settled {
+            self.x = target;
+            self.v = 0.0;
+        }
+        !settled
+    }
+}
+
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
@@ -1575,21 +1625,56 @@ fn render_island(h: HWND, e: &Env) -> bool {
         x += (room - used) / 2;
         // the pill glides from the old tab's place to the new one's
         let mut px = x;
-        let (mut pill_old, mut pill_new) = (None, None);
+        let mut pill_new = None;
         for t in &shown {
             let w = wid(t.0);
-            if t.0 == prev {
-                pill_old = Some((px, w));
-            }
             if t.0 == tab {
                 pill_new = Some((px, w));
+                break;
             }
             px += w;
         }
-        if let Some((nx, nw)) = pill_new {
-            let (ox, ow) = pill_old.unwrap_or((nx, nw));
-            let (lx, lw2) = (lerp(ox as f32, nx as f32, tp), lerp(ow as f32, nw as f32, tp));
-            c.surface(lx, by as f32, lw2, bh as f32, bh as f32 / 2.0, WHITE, if neo { 0.12 } else { 0.15 } * ae);
+        let pill_lens = pill_new.map(|(nx, nw)| {
+            let (nx, nw) = (nx as f32, nw as f32);
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                let now = Instant::now();
+                let dt = u.tab_lens_t.map_or(0.016, |t| now.duration_since(t).as_secs_f32()).min(0.05);
+                u.tab_lens_t = Some(now);
+                // while the island grows or shrinks the tabs move with it: no travel
+                if !u.tab_lens_init || ae < 1.0 {
+                    u.tab_lens.2 = Spring::default();
+                    u.tab_lens.0.v = 0.0;
+                    u.tab_lens.1.v = 0.0;
+                    u.tab_lens.0.x = nx;
+                    u.tab_lens.1.x = nw;
+                    u.tab_lens_init = true;
+                }
+                let mx = u.tab_lens.0.step(nx, 14.0, 0.75, dt);
+                let mw = u.tab_lens.1.step(nw, 14.0, 0.75, dt);
+                let traveling = (u.tab_lens.0.x - nx).abs() > nw * 0.06;
+                let mp = u.tab_lens.2.step(if traveling { 1.0 } else { 0.0 }, 16.0, 0.6, dt);
+                let moving = mx || mw || mp;
+                u.tab_lens_moving = moving;
+                if moving && u.tab_at.is_none() {
+                    unsafe {
+                        SetTimer(Some(state::overlay()), T_TABS, 15, None);
+                    }
+                }
+                let (x, w, p) = (u.tab_lens.0.x, u.tab_lens.1.x, u.tab_lens.2.x);
+                let p_c = p.clamp(-0.12, 1.15);
+                let pc = p.clamp(0.0, 1.0);
+                let lw = w * (1.0 + 0.12 * p_c);
+                let lh = bh as f32 * (1.0 + 0.35 * p_c);
+                let lx = x + w / 2.0 - lw / 2.0;
+                let ly = by as f32 + bh as f32 / 2.0 - lh / 2.0;
+                (lx, ly, lw, lh, pc)
+            })
+        });
+        if let Some((lx, ly, lw, lh, pc)) = pill_lens {
+            let base_a = if neo { 0.12 } else { 0.15 } * ae;
+            let a = if pc < 0.02 { base_a } else { base_a * (1.0 - pc) };
+            c.surface(lx, ly, lw, lh, lh / 2.0, WHITE, a);
         }
         for (tb, icon, name, sym) in shown {
             let sel = tb == tab;
@@ -1625,6 +1710,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
             }
             hits.push((RECT { left: x, top: by, right: x + w, bottom: by + bh }, Hit::Tab(tb)));
             x += w;
+        }
+        if let Some((lx, ly, lw, lh, pc)) = pill_lens {
+            if pc >= 0.02 {
+                let unit = sf(1.0);
+                c.lens(lx, ly, lw, lh, lh / 2.0, 0.12 * pc, lerp(1.5, 6.0, pc) * unit, ae);
+            }
         }
         if !neo {
             c.text(gear_x, by, bh, bh, ICON_GEAR, &f.icon, WHITE, ae * 0.6, Align::Center);
@@ -4617,14 +4708,51 @@ fn dragged(kind: Hit) -> Option<f32> {
     })
 }
 
-/// A thin bar with a round knob.
+/// A thin bar with a round knob that expands into a glass lens while held.
 #[allow(clippy::too_many_arguments)]
 fn slider(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, v: f32, color: u32, a: f32, unit: f32) {
     let yb = (y + h / 2) as f32 - 2.0 * unit;
     let fw = w as f32 * v.clamp(0.0, 1.0);
     c.fill_rrect(x as f32, yb, w as f32, 4.0 * unit, 2.0 * unit, WHITE, 0.16 * a);
     c.fill_rrect(x as f32, yb, fw, 4.0 * unit, 2.0 * unit, color, 0.9 * a);
-    c.fill_rrect(x as f32 + fw - 5.0 * unit, yb - 3.0 * unit, 10.0 * unit, 10.0 * unit, 5.0 * unit, WHITE, a);
+    let press = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        let held = u.drag.is_some_and(|(r, _)| r.left < x + w && r.right > x && r.top < y + h && r.bottom > y);
+        let sr = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        let active = held || (u.drag.is_none() && u.slider_rect == sr && (u.slider_moving || u.slider_press.x != 0.0 || u.slider_press.v != 0.0));
+        if !active {
+            return 0.0;
+        }
+        if held {
+            u.slider_rect = sr;
+        }
+        let now = Instant::now();
+        let dt = u.slider_t.map_or(0.016, |t| now.duration_since(t).as_secs_f32()).min(0.05);
+        u.slider_t = Some(now);
+        let moving = u.slider_press.step(if held { 1.0 } else { 0.0 }, 16.0, 0.65, dt);
+        u.slider_moving = moving;
+        if !moving && !held {
+            u.slider_t = None;
+        }
+        if moving {
+            unsafe {
+                SetTimer(Some(state::overlay()), T_TABS, 15, None);
+            }
+        }
+        u.slider_press.x
+    });
+    let p = press.clamp(-0.12, 1.15);
+    let pc = press.clamp(0.0, 1.0);
+    let kw = lerp(10.0 * unit, 26.0 * unit, p);
+    let kh = lerp(10.0 * unit, 18.0 * unit, p);
+    let kx = x as f32 + fw - kw / 2.0;
+    let ky = (y + h / 2) as f32 - kh / 2.0;
+    if pc < 0.02 {
+        c.fill_rrect(kx, ky, kw, kh, kh / 2.0, WHITE, a);
+    } else {
+        c.fill_rrect(kx, ky, kw, kh, kh / 2.0, WHITE, a * (1.0 - pc));
+        c.lens(kx, ky, kw, kh, kh / 2.0, 0.0, lerp(1.0, 4.0, pc) * unit, a);
+    }
 }
 
 fn on_click(h: HWND, lp: LPARAM) {
@@ -5247,12 +5375,29 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 render_island_frame();
             }
             T_TABS => {
-                let done = UI.with(|u| u.borrow().tab_at.is_none_or(|t| t.elapsed().as_secs_f32() >= TAB_ANIM_SECS));
-                if done {
-                    let _ = KillTimer(Some(h), T_TABS);
+                let tab_done = UI.with(|u| u.borrow().tab_at.is_none_or(|t| t.elapsed().as_secs_f32() >= TAB_ANIM_SECS));
+                if tab_done {
                     UI.with(|u| u.borrow_mut().tab_at = None);
                 }
                 render_island_frame();
+                let all_done = UI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    // a lens or knob that was not drawn lately (island closed, tab
+                    // switched, slider gone) has stopped, whatever it was doing
+                    let recent = |t: Option<Instant>| t.is_some_and(|t| t.elapsed().as_secs_f32() < 0.1);
+                    if u.tab_lens_moving && !recent(u.tab_lens_t) {
+                        u.tab_lens_moving = false;
+                    }
+                    if u.slider_moving && !recent(u.slider_t) {
+                        u.slider_moving = false;
+                        u.slider_press = Spring::default();
+                        u.slider_t = None;
+                    }
+                    u.tab_at.is_none() && !u.tab_lens_moving && !u.slider_moving
+                });
+                if all_done {
+                    let _ = KillTimer(Some(h), T_TABS);
+                }
             }
             T_GOAL => {
                 let done = crate::football::GOAL_FX.lock().unwrap().as_ref().is_none_or(|g| g.at.elapsed().as_secs_f32() >= crate::football::GOAL_FX_SECS);

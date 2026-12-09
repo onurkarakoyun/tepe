@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "tepe"
-version = "0.11.12"
+version = "0.11.13"
 dependencies = [
  "embed-resource",
  "serde_json",
