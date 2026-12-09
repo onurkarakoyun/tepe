@@ -552,6 +552,7 @@ struct Fonts {
     title: Font,
     title_big: Font,
     sub: Font,
+    thin: Font,
     small: Font,
     mono: Font,
     label: Font,
@@ -607,6 +608,7 @@ impl Fonts {
             title: Font::new(s(14), 600, text),
             title_big: Font::new(s(17), 600, disp),
             sub: Font::new(s(13), 400, text),
+            thin: Font::new(s(13), 300, w!("Segoe UI Light")),
             small: Font::new(s(12), 400, text),
             mono: Font::new(s(12), 400, mono),
             label: Font::new(s(12), 600, text),
@@ -654,6 +656,13 @@ fn scroll_text(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, s: &str, f: &Font
     c.text_clip(x, y, w, h, x - off + full + gap, full + 4, s, f, col, a, px(10));
 }
 
+struct Item {
+    icon: &'static str,
+    text: String,
+    color: u32,
+    alpha: f32,
+}
+
 fn level_color(level: Option<u8>, charging: bool, fg: u32) -> u32 {
     match level {
         _ if charging => 0x5AD15A,
@@ -661,6 +670,45 @@ fn level_color(level: Option<u8>, charging: bool, fg: u32) -> u32 {
         Some(l) if l <= 30 => 0xFFB340,
         _ => fg,
     }
+}
+
+fn strip_color(level: Option<u8>, charging: bool, fg: u32) -> u32 {
+    if charging {
+        return 0x5AD15A;
+    }
+    match level {
+        None => fg,
+        Some(l) if l >= 60 => fg,
+        Some(l) if l >= 30 => crate::canvas::lerp_color(fg, 0xFFC83D, (60 - l) as f32 / 30.0),
+        Some(l) if l > 10 => crate::canvas::lerp_color(0xFFC83D, 0xFF4D4D, (30 - l) as f32 / 20.0),
+        Some(_) => 0xFF4D4D,
+    }
+}
+
+fn items(b: &[Battery], fg: u32) -> Vec<Item> {
+    b.iter()
+        .map(|b| {
+            let (text, alpha) = match b.level {
+                None => ("–".to_string(), 0.45),
+                Some(l) => (format!("%{l}"), 1.0),
+            };
+            let color = strip_color(b.level, b.charging, fg);
+            Item { icon: kind_icon(b.kind), text, color, alpha }
+        })
+        .collect()
+}
+
+fn item_w(c: &Canvas, it: &Item, f: &Fonts, si: &dyn Fn(i32) -> i32) -> i32 {
+    c.measure(it.icon, &f.icon) + si(4) + c.measure(&it.text, &f.thin)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_item(c: &mut Canvas, it: &Item, x: i32, y: i32, h: i32, _fg: u32, a: f32, f: &Fonts, si: &dyn Fn(i32) -> i32) {
+    let iw = c.measure(it.icon, &f.icon);
+    c.text(x, y, iw + 2, h, it.icon, &f.icon, it.color, a * it.alpha, Align::Left);
+    let tx = x + iw + si(4);
+    let tw = c.measure(&it.text, &f.thin);
+    c.text(tx, y, tw + 2, h, &it.text, &f.thin, it.color, a * it.alpha, Align::Left);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -943,14 +991,30 @@ fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fon
 
 fn render_strip(h: HWND, e: &Env) -> bool {
     let si = |v: i32| v * e.dpi as i32 / 96;
-    let (media, cover, _) = snapshot();
-    let Some(md) = media else { return false };
+    let (media, cover, batts) = snapshot();
     let fg = if e.light { 0x1A1A1A } else { WHITE };
+    let its = if e.set.batteries { items(&batts, fg) } else { Vec::new() };
+    if media.is_none() && its.is_empty() {
+        return false;
+    }
     let f = Fonts::get(e.dpi);
     let hh = (e.tb.bottom - e.tb.top).max(1);
-    let csz = (hh - si(16)).max(si(16));
+
+    let Some(m) = Canvas::new(1, 1) else { return false };
+    let rows = if its.len() >= 2 { 2 } else { 1 };
+    let widths: Vec<i32> = its.iter().map(|it| item_w(&m, it, &f, &si)).collect();
+    let cols: Vec<i32> = widths.chunks(rows).map(|ch| ch.iter().copied().max().unwrap_or(0)).collect();
+    let batt_w: i32 = cols.iter().sum::<i32>() + si(10) * (cols.len() as i32 - 1).max(0);
+    drop(m);
+
     let pad = si(5);
-    let total = pad + csz + pad;
+    let lh = si(16);
+    let csz = (hh - si(16)).max(si(16));
+    let cover_w = if media.is_some() { csz } else { 0 };
+    let gap = if media.is_some() && !its.is_empty() { si(8) } else { 0 };
+    let right = if its.is_empty() { pad } else { si(8) };
+    let left = if media.is_some() { pad } else { si(8) };
+    let total = left + cover_w + gap + batt_w + right;
 
     let Some(mut c) = Canvas::new(total, hh) else { return false };
     // alpha 1 everywhere: invisible, but the whole strip takes clicks
@@ -958,19 +1022,35 @@ fn render_strip(h: HWND, e: &Env) -> bool {
     if !e.set.custom_bar {
         c.glass_chip(1.0, si(4) as f32, (total - si(2)) as f32, (hh - si(8)) as f32, si(8) as f32, fg, if e.light { 0.6 } else { 0.9 });
     }
-    let x = pad;
-    let cy = ((hh - csz) / 2) as f32;
-    if e.set.cover {
-        let r = si(6) as f32;
-        draw_cover(&mut c, cover.as_deref(), x as f32, cy, csz as f32, r, e.light, &f.icon, 1.0);
-        if !md.playing {
-            c.fill_rrect(x as f32, cy, csz as f32, csz as f32, r, BLACK, 0.45);
-            c.text(x, cy as i32, csz, csz, ICON_PAUSE, &f.icon, WHITE, 1.0, Align::Center);
+    if let Some(md) = &media {
+        let x = left;
+        let cy = ((hh - csz) / 2) as f32;
+        if e.set.cover {
+            let r = si(6) as f32;
+            draw_cover(&mut c, cover.as_deref(), x as f32, cy, csz as f32, r, e.light, &f.icon, 1.0);
+            if !md.playing {
+                c.fill_rrect(x as f32, cy, csz as f32, csz as f32, r, BLACK, 0.45);
+                c.text(x, cy as i32, csz, csz, ICON_PAUSE, &f.icon, WHITE, 1.0, Align::Center);
+            }
+        } else {
+            let g = if md.playing { ICON_MUSIC } else { ICON_PAUSE };
+            let a = if md.playing { 1.0 } else { 0.6 };
+            c.text(x, cy as i32, csz, csz, g, &f.icon, fg, a, Align::Center);
         }
+    }
+
+    let mut x = left + cover_w + gap;
+    let ys = if rows == 2 {
+        let y0 = (hh - lh * 2) / 2;
+        [y0, y0 + lh]
     } else {
-        let g = if md.playing { ICON_MUSIC } else { ICON_PAUSE };
-        let a = if md.playing { 1.0 } else { 0.6 };
-        c.text(x, cy as i32, csz, csz, g, &f.icon, fg, a, Align::Center);
+        [(hh - lh) / 2, 0]
+    };
+    for (ci, col) in its.chunks(rows).enumerate() {
+        for (ri, it) in col.iter().enumerate() {
+            draw_item(&mut c, it, x, ys[ri], lh, fg, 1.0, &f, &si);
+        }
+        x += cols[ci] + si(10);
     }
 
     let x0 = if e.set.custom_bar {
@@ -3383,14 +3463,26 @@ fn on_update(h: HWND) {
     UI.with(|u| {
         let mut u = u.borrow_mut();
         for b in &batts {
-            let low = b.level.is_some_and(|l| l <= 15) && !b.charging;
-            let seen = u.alerted.contains(&b.name);
-            if low && !seen {
+            let crit_key = format!("{}!", b.name);
+            if b.charging || b.level.is_some_and(|l| l > 25) {
+                u.alerted.retain(|k| *k != b.name && *k != crit_key);
+                continue;
+            }
+            let Some(l) = b.level else { continue };
+            let msg = format!("{}: %{}", b.name, l);
+            if l <= 10 {
+                if !u.alerted.contains(&crit_key) {
+                    u.alerted.push(crit_key);
+                    if !u.alerted.contains(&b.name) {
+                        u.alerted.push(b.name.clone());
+                    }
+                    tray::balloon(h, "Pil çok azaldı", &msg);
+                    crate::notifs::push(crate::notifs::Icon::Battery, "Pil çok azaldı", &msg, None);
+                }
+            } else if l <= 20 && !u.alerted.contains(&b.name) {
                 u.alerted.push(b.name.clone());
-                tray::balloon(h, "Pil azaldı", &format!("{}: %{}", b.name, b.level.unwrap_or(0)));
-                crate::notifs::push(crate::notifs::Icon::Battery, "Pil azaldı", &format!("{}: %{}", b.name, b.level.unwrap_or(0)), None);
-            } else if !low && seen && (b.charging || b.level.is_some_and(|l| l > 20)) {
-                u.alerted.retain(|k| *k != b.name);
+                tray::balloon(h, "Pil azaldı", &msg);
+                crate::notifs::push(crate::notifs::Icon::Battery, "Pil azaldı", &msg, None);
             }
         }
     });

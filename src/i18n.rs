@@ -388,6 +388,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Mouse", "Mouse"),
     ("En düşük pil", "Lowest battery"),
     ("Pil azaldı", "Battery low"),
+    ("Pil çok azaldı", "Battery very low"),
     ("Bağlı kablosuz cihaz yok", "No wireless devices connected"),
     // ---- music
     ("Şu an bir şey çalmıyor", "Nothing is playing"),
@@ -648,7 +649,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Adanın Müzik sekmesinde; lrclib.net'ten bulunur", "In the island's Music tab; found on lrclib.net"),
     ("Pil seviyeleri", "Battery levels"),
     ("Düşük pil bildirimi", "Low battery alert"),
-    ("%15'in altına inince bir kez uyarır", "Warns once when it drops below 15%"),
+    ("%20 ve %10'un altına inince uyarır", "Warns when it drops below 20% and 10%"),
     ("Pano resim belleği", "Clipboard image memory"),
     ("Kopyalanan resimler en çok bu kadar yer kaplar", "Copied images take up at most this much"),
     ("1. Google Takvim ayarlarını aç", "1. Open Google Calendar settings"),

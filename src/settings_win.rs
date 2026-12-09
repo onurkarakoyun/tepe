@@ -482,7 +482,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 row("Albüm kapağı", None, Ctrl::Toggle(set.cover, Act::Cover)),
                 row("Pil seviyeleri", Some("Görev çubuğu şeridinde"), Ctrl::Toggle(set.batteries, Act::Batteries)),
                 row("Şarkı sözleri", Some("Adanın Müzik sekmesinde; lrclib.net'ten bulunur"), Ctrl::Toggle(set.lyrics, Act::Lyrics)),
-                row("Düşük pil bildirimi", Some("%15'in altına inince bir kez uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
+                row("Düşük pil bildirimi", Some("%20 ve %10'un altına inince uyarır"), Ctrl::Toggle(set.low_alert, Act::Alert)),
                 row(
                     "Pano resim belleği",
                     Some("Kopyalanan resimler en çok bu kadar yer kaplar"),
