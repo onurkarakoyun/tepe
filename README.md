@@ -11,11 +11,11 @@
 [![Son sürüm](https://img.shields.io/github/v/release/onurkarakoyun/tepe?label=s%C3%BCr%C3%BCm&color=F7B08C)](https://github.com/onurkarakoyun/tepe/releases/latest)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-saf%20Win32-B7410E?logo=rust)
-![Bellek](https://img.shields.io/badge/bellek-~10%20MB-5BD68A)
+![Bellek](https://img.shields.io/badge/bellek-~22%20MB-5BD68A)
 
 ### [⬇ tepe.exe'yi indir](https://github.com/onurkarakoyun/tepe/releases/latest/download/tepe.exe)
 
-<img src="assets/screens/home.png" width="600" alt="Tepe: Genel sekmesi">
+<img src="assets/screens/home.png" width="700" alt="Tepe: Genel sekmesi">
 
 </div>
 
@@ -25,7 +25,7 @@ Gün içinde sürekli küçük şeylere bakarız: hangi şarkı çalıyor, Claud
 
 Tepe bunları tek yere toplar. Ekranın üstünde, kapalıyken neredeyse görünmeyen küçük bir çentik durur. Fareyi götürünce açılır, çekince kapanır. Önemli bir şey olduğunda (Claude izin istediğinde, gol olduğunda, bir yapılacağın zamanı geldiğinde) kendisi açılıp haber verir.
 
-- **Hafif:** saf Rust ve Win32. Tarayıcı, Electron ya da .NET yok. Tek bir ~1,3 MB exe, yaklaşık 10 MB bellek.
+- **Hafif:** saf Rust ve Win32. Tarayıcı, Electron ya da .NET yok. Tek bir ~1,3 MB exe. Ortalama ~22 MB bellek (paylaşılan Windows kitaplıklarıyla birlikte çalışma kümesi ~55 MB) ve boştayken %0,2 civarı işlemci.
 - **Kurulum yok:** exe'yi çalıştırınca kendini kurar, güncellemeleri kendisi indirir.
 - **Verin sende:** ayarlar, notlar, yapılacaklar ve takvim bilgisayarında kalır. Tepe'nin bir sunucusu ya da hesabı yok.
 
@@ -59,13 +59,28 @@ Tepe bunları tek yere toplar. Ekranın üstünde, kapalıyken neredeyse görün
 
 Tam ekran bir oyun ya da video açıldığında Tepe kendiliğinden gizlenir.
 
-| Hava · saatlik | Hava · 7 gün |
+<details open>
+<summary><b>Ekran görüntüleri</b></summary>
+
+| Genel | Müzik |
 |---|---|
+| <img src="assets/screens/home.png" alt="Genel"> | <img src="assets/screens/music.png" alt="Müzik"> |
+| **Claude** | **Ajanda** |
+| <img src="assets/screens/claude.png" alt="Claude"> | <img src="assets/screens/calendar.png" alt="Ajanda"> |
+| **Futbol** | **Maç sayfası** |
+| <img src="assets/screens/football.png" alt="Futbol"> | <img src="assets/screens/match.png" alt="Maç sayfası"> |
+| **Hava · saatlik** | **Hava · 7 gün** |
 | <img src="assets/screens/weather.png" alt="Hava, saatlik"> | <img src="assets/screens/weather2.png" alt="Hava, 7 gün"> |
-| **Futbol** | **Yapılacaklar** |
-| <img src="assets/screens/football.png" alt="Futbol"> | <img src="assets/screens/todo.png" alt="Yapılacaklar"> |
-| **Araçlar** | **Genel** |
-| <img src="assets/screens/tools.png" alt="Araçlar"> | <img src="assets/screens/home.png" alt="Genel"> |
+| **Araçlar** | **Modlar** |
+| <img src="assets/screens/tools.png" alt="Araçlar"> | <img src="assets/screens/modes.png" alt="Modlar"> |
+| **Odak** | **Raf** |
+| <img src="assets/screens/timer.png" alt="Odak"> | <img src="assets/screens/tray.png" alt="Raf"> |
+| **Sistem** | **Cihazlar** |
+| <img src="assets/screens/system.png" alt="Sistem"> | <img src="assets/screens/devices.png" alt="Cihazlar"> |
+| **Yapılacak** | |
+| <img src="assets/screens/todo.png" alt="Yapılacak"> | |
+
+</details>
 
 ## Sekmeler
 
