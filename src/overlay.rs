@@ -654,53 +654,12 @@ fn scroll_text(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, s: &str, f: &Font
     c.text_clip(x, y, w, h, x - off + full + gap, full + 4, s, f, col, a, px(10));
 }
 
-struct Item {
-    icon: &'static str,
-    text: String,
-    color: u32,
-    alpha: f32,
-    charging: bool,
-}
-
 fn level_color(level: Option<u8>, charging: bool, fg: u32) -> u32 {
     match level {
         _ if charging => 0x5AD15A,
         Some(l) if l <= 15 => 0xFF5A5A,
         Some(l) if l <= 30 => 0xFFB340,
         _ => fg,
-    }
-}
-
-fn items(b: &[Battery], fg: u32) -> Vec<Item> {
-    b.iter()
-        .map(|b| {
-            let (text, alpha) = match b.level {
-                None => ("–".to_string(), 0.45),
-                Some(l) => (format!("%{l}"), 1.0),
-            };
-            let color = if b.charging { fg } else { level_color(b.level, false, fg) };
-            Item { icon: kind_icon(b.kind), text, color, alpha, charging: b.charging }
-        })
-        .collect()
-}
-
-fn item_w(c: &Canvas, it: &Item, f: &Fonts, si: &dyn Fn(i32) -> i32) -> i32 {
-    let mut w = c.measure(it.icon, &f.icon) + si(4) + c.measure(&it.text, &f.sub);
-    if it.charging {
-        w += si(1) + c.measure(ICON_BOLT, &f.icon);
-    }
-    w
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_item(c: &mut Canvas, it: &Item, x: i32, y: i32, h: i32, fg: u32, a: f32, f: &Fonts, si: &dyn Fn(i32) -> i32) {
-    let iw = c.measure(it.icon, &f.icon);
-    c.text(x, y, iw + 2, h, it.icon, &f.icon, fg, a * it.alpha, Align::Left);
-    let tx = x + iw + si(4);
-    let tw = c.measure(&it.text, &f.sub);
-    c.text(tx, y, tw + 2, h, &it.text, &f.sub, it.color, a * it.alpha, Align::Left);
-    if it.charging {
-        c.text(tx + tw + si(1), y, si(16), h, ICON_BOLT, &f.icon, 0x5AD15A, a, Align::Left);
     }
 }
 
@@ -984,85 +943,34 @@ fn draw_face(c: &mut Canvas, cx: f32, cy: f32, u: f32, md: Mood, a: f32, f: &Fon
 
 fn render_strip(h: HWND, e: &Env) -> bool {
     let si = |v: i32| v * e.dpi as i32 / 96;
-    let (media, cover, batts) = snapshot();
+    let (media, cover, _) = snapshot();
+    let Some(md) = media else { return false };
     let fg = if e.light { 0x1A1A1A } else { WHITE };
-    let its = if e.set.batteries { items(&batts, fg) } else { Vec::new() };
-    if media.is_none() && its.is_empty() {
-        return false;
-    }
     let f = Fonts::get(e.dpi);
-    let Some(m) = Canvas::new(1, 1) else { return false };
     let hh = (e.tb.bottom - e.tb.top).max(1);
-    let pad = si(12);
-    let lh = si(18);
-    let cover_on = e.set.cover && media.is_some();
-    let csz = (hh - si(18)).max(si(16));
-
-    let tw = media.as_ref().map_or(0, |md| m.measure(&md.title, &f.title).max(m.measure(&md.artist, &f.sub)).min(si(150)));
-    let glyph_w = if media.is_some() && !cover_on { m.measure(ICON_MUSIC, &f.icon) + si(6) } else { 0 };
-    let rows = if its.len() >= 2 { 2 } else { 1 };
-    let widths: Vec<i32> = its.iter().map(|it| item_w(&m, it, &f, &si)).collect();
-    let cols: Vec<i32> = widths.chunks(rows).map(|c| *c.iter().max().unwrap()).collect();
-    let batt_w = cols.iter().sum::<i32>() + si(12) * (cols.len() as i32 - 1).max(0);
-    let sep = if media.is_some() && !its.is_empty() { si(10) * 2 + 1 } else { 0 };
-    let total = pad + if cover_on { csz + si(9) } else { 0 } + glyph_w + tw + sep + batt_w + pad;
-    drop(m);
+    let csz = (hh - si(16)).max(si(16));
+    let pad = si(5);
+    let total = pad + csz + pad;
 
     let Some(mut c) = Canvas::new(total, hh) else { return false };
     // alpha 1 everywhere: invisible, but the whole strip takes clicks
     c.clear(0x0100_0000);
-    // a soft rounded frame around it all
-    {
-        let (fy, fh) = (si(4) as f32, (hh - si(8)) as f32);
-        let fw = (total - si(2)) as f32;
-        c.fill_rrect(1.0, fy, fw, fh, si(8) as f32, fg, if e.light { 0.05 } else { 0.06 });
-        c.stroke_rrect(1.0, fy, fw, fh, si(8) as f32, 1.0, fg, if e.light { 0.16 } else { 0.18 });
+    if !e.set.custom_bar {
+        c.glass_chip(1.0, si(4) as f32, (total - si(2)) as f32, (hh - si(8)) as f32, si(8) as f32, fg, if e.light { 0.6 } else { 0.9 });
     }
-    let ys = |n: usize| -> [i32; 2] {
-        if n == 2 {
-            let y0 = (hh - lh * 2) / 2;
-            [y0, y0 + lh]
-        } else {
-            let y = (hh - lh) / 2;
-            [y, y]
+    let x = pad;
+    let cy = ((hh - csz) / 2) as f32;
+    if e.set.cover {
+        let r = si(6) as f32;
+        draw_cover(&mut c, cover.as_deref(), x as f32, cy, csz as f32, r, e.light, &f.icon, 1.0);
+        if !md.playing {
+            c.fill_rrect(x as f32, cy, csz as f32, csz as f32, r, BLACK, 0.45);
+            c.text(x, cy as i32, csz, csz, ICON_PAUSE, &f.icon, WHITE, 1.0, Align::Center);
         }
-    };
-    let mut x = pad;
-    if let Some(md) = &media {
+    } else {
+        let g = if md.playing { ICON_MUSIC } else { ICON_PAUSE };
         let a = if md.playing { 1.0 } else { 0.6 };
-        if cover_on {
-            let cy = ((hh - csz) / 2) as f32;
-            let r = si(6) as f32;
-            draw_cover(&mut c, cover.as_deref(), x as f32, cy, csz as f32, r, e.light, &f.icon, 1.0);
-            if !md.playing {
-                c.fill_rrect(x as f32, cy, csz as f32, csz as f32, r, BLACK, 0.45);
-                c.text(x, cy as i32, csz, csz, ICON_PAUSE, &f.icon, WHITE, 1.0, Align::Center);
-            }
-            x += csz + si(9);
-        } else {
-            let g = if md.playing { ICON_MUSIC } else { ICON_PAUSE };
-            c.text(x, 0, glyph_w, hh, g, &f.icon, fg, a, Align::Left);
-            x += glyph_w;
-        }
-        let has_artist = !md.artist.trim().is_empty();
-        let y = ys(if has_artist { 2 } else { 1 });
-        scroll_text(&mut c, x, y[0], tw, lh, &md.title, &f.title, fg, a, e.dpi);
-        if has_artist {
-            scroll_text(&mut c, x, y[1], tw, lh, &md.artist, &f.sub, fg, a * 0.7, e.dpi);
-        }
-        x += tw;
-        if !its.is_empty() {
-            x += si(10);
-            c.fill_rrect(x as f32, (hh / 4) as f32, 1.0, (hh / 2) as f32, 0.0, fg, 0.2);
-            x += 1 + si(10);
-        }
-    }
-    let y = ys(rows);
-    for (ci, col) in its.chunks(rows).enumerate() {
-        for (ri, it) in col.iter().enumerate() {
-            draw_item(&mut c, it, x, y[ri], lh, fg, 1.0, &f, &si);
-        }
-        x += cols[ci] + si(12);
+        c.text(x, cy as i32, csz, csz, g, &f.icon, fg, a, Align::Center);
     }
 
     let x0 = if e.set.custom_bar {
