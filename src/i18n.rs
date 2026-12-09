@@ -54,9 +54,31 @@ pub fn day_full(i: usize) -> &'static str {
     DAYS_FULL[li()][i % 7]
 }
 
+/// Marks a text as the user's own content (song, event, note, file name...):
+/// `t()` strips the mark and hands the rest back untouched, so it is drawn and
+/// measured verbatim. Build mixed labels as `raw(&format!("{} - {x}", t(fixed)))`.
+const RAW: char = '\u{E000}';
+
+pub fn raw(s: &str) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut o = String::with_capacity(s.len() + 3);
+    o.push(RAW);
+    o.push_str(s);
+    o
+}
+
 /// Uppercase for small-caps labels: the Turkish way (i → İ) in Turkish.
+/// A `raw` text stays raw (and is not translated).
 pub fn upper(s: &str) -> String {
-    let s = t(s);
+    if let Some(rest) = s.strip_prefix(RAW) {
+        return raw(&upper_chars(rest));
+    }
+    upper_chars(&t(s))
+}
+
+fn upper_chars(s: &str) -> String {
     if en() {
         return s.to_uppercase();
     }
@@ -73,6 +95,9 @@ static CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 /// The text in the chosen language.
 pub fn t(s: &str) -> Cow<'_, str> {
+    if let Some(rest) = s.strip_prefix(RAW) {
+        return Cow::Borrowed(rest);
+    }
     if !en() || s.is_empty() || s.len() > 300 {
         return Cow::Borrowed(s);
     }
@@ -102,11 +127,34 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
     T.get_or_init(|| EXACT.iter().copied().collect())
 }
 
+/// Turkish lowercase (İ → i, I → ı).
+fn tr_lower(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'İ' => "i".to_string(),
+            'I' => "ı".to_string(),
+            c => c.to_lowercase().to_string(),
+        })
+        .collect()
+}
+
+/// The table again, keyed by lowercase Turkish.
+fn lowtable() -> &'static HashMap<String, &'static str> {
+    static T: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
+    T.get_or_init(|| EXACT.iter().map(|(k, v)| (tr_lower(k), *v)).collect())
+}
+
 const SEPS: [&str; 7] = ["  ·  ", " · ", "  /  ", " / ", " › ", "\t", "\n"];
 
 fn tr(s: &str) -> String {
     if let Some(v) = table().get(s) {
         return v.to_string();
+    }
+    // a label drawn in capitals (ÇALIYOR, 5 SAATLİK SINIR): find the sentence-case entry
+    if s.chars().any(|c| c.is_alphabetic()) && !s.chars().any(|c| c.is_lowercase()) {
+        if let Some(v) = lowtable().get(&tr_lower(s)) {
+            return v.to_uppercase();
+        }
     }
     // keep leading/trailing spaces and decorations as they are
     let core = s.trim();
@@ -221,11 +269,21 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("RAM %{}", "RAM {}%"),
     ("GPU %{}", "GPU {}%"),
     ("5 sa %{}", "5 h {}%"),
+    ("5 sa {}", "5 h {}"),
+    ("{}  ⚡ şarjda", "{}  ⚡ charging"),
     ("%{}", "{}%"),
     ("Düşünüyor{}", "Thinking{}"),
     ("Kayıt {}", "Recording {}"),
     ("Belgeler › Tepe Ses Kayıtları › {}", "Documents › Tepe Recordings › {}"),
     ("{}, saat {}", "{}, at {}"),
+    ("{}° {}", "{}° {}"),
+    ("{} modu", "{} mode"),
+    ("{} dosya rafa kondu", "{} files added to shelf"),
+    ("{} dosya rafa geldi", "{} files arrived on shelf"),
+    ("{} dosya taşındı", "{} files moved"),
+    ("{} dosya kopyalandı", "{} files copied"),
+    ("{} seçili", "{} selected"),
+    ("{} dosya", "{} files"),
     ("{}° {}", "{}° {}"),
 ];
 
@@ -305,7 +363,7 @@ const EXACT: &[(&str, &str)] = &[
     ("Tüm gün", "All day"),
     ("Saatlik", "Hourly"),
     ("7 gün", "7 days"),
-    ("Gün", "Daylight"),
+    ("Gün", "Day"),
     ("Hafta", "Week"),
     ("5 saat", "5 hours"),
     ("5 sa", "5 h"),
@@ -724,7 +782,126 @@ const EXACT: &[(&str, &str)] = &[
     // ---- todo
     ("Faturayı öde", "Pay the bill"),
     ("Doktor", "Doctor"),
+    // ---- added: shelf, modes, permission card, limits
+    ("bugünkü iş", "jobs today"),
+    ("Boş", "Empty"),
+    ("Uygulamalar", "Apps"),
+    ("Test ediyor", "Testing"),
+    ("Bitiriyor", "Finishing"),
+    ("Oku", "Read"),
+    ("Düzenle", "Edit"),
+    ("Renk", "Color"),
+    ("Bağlantı", "Link"),
+    ("Kod", "Code"),
+    ("Metin", "Text"),
+    ("Resim", "Image"),
+    ("Bırak, rafta dursun", "Drop it, it stays on the shelf"),
+    ("Raftan kaldır", "Remove from shelf"),
+    ("Gönder", "Send"),
+    ("Taşı", "Move"),
+    ("Telefona gönder", "Send to phone"),
+    ("İndirilenler", "Downloads"),
+    ("Dosyaları adaya sürükle", "Drag files onto the island"),
+    ("Buradan istediğin yere sürükle. İndirilenler ve telefondan gelenler de buraya düşer.", "Drag them anywhere from here. Downloads and files from your phone land here too."),
+    ("Rafta dururlar; buradan istediğin yere sürükleyip bırakabilirsin.", "They stay on the shelf; drag them from here wherever you like."),
+    ("Hiçbiri", "None"),
+    ("Tümünü seç", "Select all"),
+    ("Süresiz", "No limit"),
+    ("Bitir", "End"),
+    ("Claude izin istiyor", "Claude wants permission"),
+    ("İzin ver", "Allow"),
+    ("Reddet", "Deny"),
+    ("Cevap vermezsen Claude kendisi sorar", "If you don't answer, Claude will ask itself"),
+    ("Ajanda", "Agenda"),
+    ("Ayarlar", "Settings"),
+    ("Raf", "Shelf"),
+    ("Modlar", "Modes"),
+    ("İş", "Work"),
+    ("Ders", "Study"),
+    ("Uyku", "Sleep"),
+    ("Oyun", "Gaming"),
+    ("Dikkat dağıtanları engelle", "Block distractions"),
+    ("Bana yalnız Claude ulaşsın", "Only Claude can reach me"),
+    ("Müziğim çalmaya devam etsin", "Keep my music playing"),
+    ("kapalı", "off"),
+    ("En yüksek", "High"),
+    ("En düşük", "Low"),
+    ("Dosya", "File"),
+    ("Mod yok", "No mode"),
+    ("Rafa kondu", "Added to shelf"),
+    ("Rafa geldi", "Arrived on shelf"),
+    ("kaçırdı", "missed"),
+    ("(k.k.)", "(o.g.)"),
+    ("(pen.)", "(pen.)"),
+    ("Paylaşım penceresi açılamadı", "Couldn't open the share window"),
+    ("Tahmini", "Estimated"),
+    ("5 saatlik sınır", "5-hour limit"),
+    ("Haftalık sınır", "Weekly limit"),
+    ("Ekranın tepesinde", "On top of your screen"),
+    ("Klasör", "Folder"),
+    ("Bulunamadı", "Not found"),
+    ("Nereye taşınsın?", "Move to where?"),
+    ("Buraya taşı", "Move here"),
+    ("Nereye kopyalansın?", "Copy to where?"),
+    ("Buraya kopyala", "Copy here"),
+    ("Son sürümde tepe.exe yok", "The latest release has no tepe.exe"),
 ];
+
+
+/// A line like "Okuyor · src/main.rs": the fixed lead-in pieces are translated,
+/// whatever follows the first unknown piece (a file, a command…) is kept verbatim.
+pub fn mixed(s: &str) -> String {
+    raw(&mixed_plain(s))
+}
+
+/// `mixed` without the verbatim mark, for building a longer raw text around it.
+pub fn mixed_plain(s: &str) -> String {
+    if !en() {
+        return s.to_string();
+    }
+    if s.contains('\n') {
+        return s.split('\n').map(mixed_plain).collect::<Vec<_>>().join("\n");
+    }
+    let mut out = String::new();
+    let mut rest = s;
+    loop {
+        let (piece, tail) = match rest.split_once(" · ") {
+            Some((a, b)) => (a, Some(b)),
+            None => (rest, None),
+        };
+        match table().get(piece).map(|v| v.to_string()).or_else(|| template_raw(piece)) {
+            Some(v) => out.push_str(&v),
+            None => break,
+        }
+        match tail {
+            Some(b) => {
+                out.push_str(" · ");
+                rest = b;
+            }
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A template's fixed words translated, its `{}` holes (content) left as they are.
+fn template_raw(s: &str) -> Option<String> {
+    for (from, to) in TEMPLATES {
+        if let Some(holes) = matches(s, from) {
+            let mut out = String::new();
+            let mut it = holes.into_iter();
+            for (k, part) in to.split("{}").enumerate() {
+                if k > 0 {
+                    out.push_str(it.next().unwrap_or(""));
+                }
+                out.push_str(part);
+            }
+            return Some(out);
+        }
+    }
+    None
+}
 
 #[cfg(test)]
 mod tests {
@@ -742,6 +919,13 @@ mod tests {
         assert_eq!(upper("Günaydın"), "GOOD MORNING");
         assert_eq!(month_full(11), "December");
         assert_eq!(t("7 günde 11,5M token · 2423 mesaj"), "11,5M tokens in 7 days · 2423 messages");
+        // content is never translated
+        assert_eq!(t(&raw("Sessiz")), "Sessiz");
+        assert_eq!(upper(&raw("bugün")), raw("BUGÜN"));
+        assert_eq!(t(&upper(&raw("bugün"))), "BUGÜN");
+        assert_eq!(mixed_plain("Okuyor · Bugün.rs"), "Reading · Bugün.rs");
+        assert_eq!(t("5 SAATLİK SINIR · TAHMİNİ"), "5-HOUR LIMIT · ESTIMATED");
+        assert_eq!(upper("Yapılacak"), "TO-DO");
         set(0);
         assert_eq!(t("Genel"), "Genel");
         assert_eq!(upper("istek"), "İSTEK");

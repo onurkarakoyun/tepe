@@ -280,8 +280,8 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
         Some(m) => {
             let bw = si(34);
             let tw = cw_music - pad * 3 - bw;
-            scroll_text(c, x + pad, a.t + h - si(54), tw, si(30), &m.title, &f.hero, WHITE, ae, dpi);
-            scroll_text(c, x + pad, a.t + h - si(26), tw, si(16), &m.artist, &f.small, WHITE, ae * 0.8, dpi);
+            scroll_text(c, x + pad, a.t + h - si(54), tw, si(30), &raw(&m.title), &f.hero, WHITE, ae, dpi);
+            scroll_text(c, x + pad, a.t + h - si(26), tw, si(16), &raw(&m.artist), &f.small, WHITE, ae * 0.8, dpi);
             let g = if m.playing { ICON_PAUSE } else { ICON_PLAY };
             round_button(c, f, hits, x + cw_music - pad - bw / 2, a.t + h - pad - bw / 2, bw, g, true, Hit::Media(Cmd::Toggle), ae);
         }
@@ -308,7 +308,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
             if !lbl.is_empty() {
                 c.text(x + pad, a.t + si(10), w - pad * 2, si(14), &upper(&lbl), &f.caps, col, ae * 0.9, Align::Right);
             }
-            scroll_text(c, x + pad, a.t + h - si(26), w - pad * 2, si(16), &t.text, &f.small, WHITE, ae * 0.8, dpi);
+            scroll_text(c, x + pad, a.t + h - si(26), w - pad * 2, si(16), &raw(&t.text), &f.small, WHITE, ae * 0.8, dpi);
         }
         hit(hits, x, a.t, w, h, Hit::Tab(Tab::Todo));
         x += w + gap;
@@ -334,7 +334,7 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
                 Some(m) => c.text(x + pad, a.t + h - si(62), w - pad * 2, si(40), &format!("{:02}:{:02}", m / 60, m % 60), &f.mid, WHITE, ae, Align::Left),
                 None => c.text(x + pad, a.t + h - si(54), w - pad * 2, si(30), "Tüm gün", &f.hero, WHITE, ae, Align::Left),
             }
-            scroll_text(c, x + pad, a.t + h - si(26), w - pad * 2, si(16), &e.title, &f.small, WHITE, ae * 0.8, dpi);
+            scroll_text(c, x + pad, a.t + h - si(26), w - pad * 2, si(16), &raw(&e.title), &f.small, WHITE, ae * 0.8, dpi);
         }
         None => {
             let (big, sub) = if extras::has_calendar() {
@@ -493,8 +493,9 @@ pub(super) fn music(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
         Some((cur, next)) if !cur.trim().is_empty() => (cur.clone(), next.clone()),
         _ => (m.title.clone(), m.artist.clone()),
     };
+    let (big, next) = (raw(&big), raw(&next));
     let lyric_mode = lyr.as_ref().is_some_and(|(cur, _)| !cur.trim().is_empty());
-    let line1 = if lyric_mode { small } else { upper(&m.app.trim_end_matches(".exe").to_string()) };
+    let line1 = if lyric_mode { raw(&small) } else { upper(&raw(m.app.trim_end_matches(".exe"))) };
     scroll_text(c, rx, a.t - si(2), rw, si(18), &line1, &f.label, WHITE, ae * 0.7, dpi);
     let bh = si(58);
     c.text_wrap(rx, a.t + si(18), rw, bh, 0, &big, &f.hero, WHITE, ae, si(6));
@@ -601,9 +602,10 @@ pub(super) fn todo(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
             let xw = si(24);
             let tx = rx + d + si(12);
             let tw = rw - d - si(12) - lbw - xw - si(4);
-            scroll_text(c, tx, y, tw, h, &t.text, &f.body, WHITE, ae * if t.done { 0.4 } else { 0.95 }, dpi);
+            let tt = raw(&t.text);
+            scroll_text(c, tx, y, tw, h, &tt, &f.body, WHITE, ae * if t.done { 0.4 } else { 0.95 }, dpi);
             if t.done {
-                let sw2 = c.measure(&t.text, &f.body).min(tw);
+                let sw2 = c.measure(&tt, &f.body).min(tw);
                 c.fill_rrect(tx as f32, (y + h / 2) as f32, sw2 as f32, sf(1.2), 0.0, WHITE, 0.45 * ae);
             }
             if lbw > 0 {
@@ -718,7 +720,11 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
             } else if until < 60 {
                 format!("{until} dk sonra")
             } else if until < 1440 {
-                format!("{} sa {} dk sonra", until / 60, until % 60)
+                if crate::i18n::en() {
+                    format!("in {} h {} min", until / 60, until % 60)
+                } else {
+                    format!("{} sa {} dk sonra", until / 60, until % 60)
+                }
             } else {
                 format!("{} gün sonra", (until + 1439) / 1440)
             };
@@ -731,7 +737,7 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
                 }
             };
             c.text(a.l, a.t - si(2), a.w() - si(150), si(16), &upper(&format!("Sıradaki · {day} · {when}")), &f.caps, WHITE, ae * 0.55, Align::Left);
-            scroll_text(c, a.l, a.t + si(16), a.w() - si(150), si(32), &n.title, &f.hero, WHITE, ae, dpi);
+            scroll_text(c, a.l, a.t + si(16), a.w() - si(150), si(32), &raw(&n.title), &f.hero, WHITE, ae, dpi);
             let tm = n.min.map_or("Tüm gün".to_string(), |m| format!("{:02}:{:02}", m / 60, m % 60));
             c.text(a.r - si(200), a.t + si(22), si(200), si(44), &tm, &f.mid, WHITE, ae, Align::Right);
         }
@@ -919,7 +925,7 @@ pub(super) fn claude(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     // ---- right: the request, then the diff
     let rx = a.l + lw + si(16);
     let rw = a.r - rx;
-    let title = if s.prompt.is_empty() { s.project.clone() } else { s.prompt.clone() };
+    let title = raw(if s.prompt.is_empty() { &s.project } else { &s.prompt });
     // the plan's limits stay in sight while it works
     let mw = si(210);
     scroll_text(c, rx, a.t - si(4), rw - mw - si(12), si(24), &title, &f.title_big, WHITE, ae, dpi);
@@ -930,7 +936,7 @@ pub(super) fn claude(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     let ip = si(10);
     match &s.diff {
         Some(d) => {
-            c.text(rx + ip, py + si(5), rw / 2, si(16), &upper(&d.file), &f.caps, WHITE, ae * 0.6, Align::Left);
+            c.text(rx + ip, py + si(5), rw / 2, si(16), &upper(&raw(&d.file)), &f.caps, WHITE, ae * 0.6, Align::Left);
             let plus = format!("+{}", d.plus);
             let minus = format!("-{}", d.minus);
             let mw = c.measure(&minus, &f.caps_bold);
@@ -944,21 +950,21 @@ pub(super) fn claude(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
                 let (bg, fg) = if *add { (0x2EA043, 0x9BE9A8) } else { (0xDA3633, 0xFFA198) };
                 c.fill_rrect((rx + si(4)) as f32, y as f32, (rw - si(8)) as f32, (lh - si(2)) as f32, sf(4.0), bg, 0.16 * ae);
                 c.text(rx + ip, y, si(12), lh - si(2), if *add { "+" } else { "-" }, &f.mono, fg, ae, Align::Left);
-                c.text(rx + ip + si(14), y, rw - ip * 2 - si(14), lh - si(2), line.trim_start(), &f.mono, fg, ae, Align::Left);
+                c.text(rx + ip + si(14), y, rw - ip * 2 - si(14), lh - si(2), &raw(line.trim_start()), &f.mono, fg, ae, Align::Left);
             }
         }
         None => {
-            c.text(rx + ip, py + si(5), rw - ip * 2, si(16), &upper(&s.project), &f.caps, WHITE, ae * 0.6, Align::Left);
+            c.text(rx + ip, py + si(5), rw - ip * 2, si(16), &upper(&raw(&s.project)), &f.caps, WHITE, ae * 0.6, Align::Left);
             let lh = si(19);
             let lines: Vec<&String> = s.recent.iter().rev().take(((ph - si(26)) / lh).max(1) as usize).collect();
             for (k, l) in lines.iter().rev().enumerate() {
                 let newest = k + 1 == lines.len();
                 let y = py + si(24) + k as i32 * lh;
                 c.text(rx + ip, y, si(14), lh, "›", &f.mono, if newest { SOFT } else { WHITE }, ae * 0.8, Align::Left);
-                scroll_text(c, rx + ip + si(14), y, rw - ip * 2 - si(14), lh, l, &f.mono, WHITE, ae * if newest { 0.95 } else { 0.55 }, dpi);
+                scroll_text(c, rx + ip + si(14), y, rw - ip * 2 - si(14), lh, &crate::i18n::mixed(l), &f.mono, WHITE, ae * if newest { 0.95 } else { 0.55 }, dpi);
             }
             if lines.is_empty() {
-                c.text(rx + ip, py + si(26), rw - ip * 2, lh, &s.detail, &f.mono, WHITE, ae * 0.7, Align::Left);
+                c.text(rx + ip, py + si(26), rw - ip * 2, lh, &crate::i18n::mixed(&s.detail), &f.mono, WHITE, ae * 0.7, Align::Left);
             }
         }
     }
@@ -1026,19 +1032,19 @@ pub(super) fn clips(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
                         let col = u32::from_str_radix(&full, 16).unwrap_or(0);
                         let d = si(14);
                         c.fill_rrect(tx as f32, (y + (h - d) / 2) as f32, d as f32, d as f32, sf(4.0), col, ae);
-                        c.text(tx + d + si(10), y, tw - d - si(10), h, &upper(t.trim()), &f.mono, WHITE, ae, Align::Left);
+                        c.text(tx + d + si(10), y, tw - d - si(10), h, &upper(&raw(t.trim())), &f.mono, WHITE, ae, Align::Left);
                         "Renk"
                     }
                     2 => {
-                        c.text(tx, y, tw, h, &one, &f.body, 0x8AB4F8, ae, Align::Left);
+                        c.text(tx, y, tw, h, &raw(&one), &f.body, 0x8AB4F8, ae, Align::Left);
                         "Bağlantı"
                     }
                     3 => {
-                        c.text(tx, y, tw, h, &one, &f.mono, WHITE, ae * 0.92, Align::Left);
+                        c.text(tx, y, tw, h, &raw(&one), &f.mono, WHITE, ae * 0.92, Align::Left);
                         "Kod"
                     }
                     _ => {
-                        c.text(tx, y, tw, h, &one, &f.body, WHITE, ae * 0.92, Align::Left);
+                        c.text(tx, y, tw, h, &raw(&one), &f.body, WHITE, ae * 0.92, Align::Left);
                         "Metin"
                     }
                 }
@@ -1193,7 +1199,7 @@ pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
                 c.text(ix, iy, d, d, crate::shelf::glyph(p), &f.icon_big, WHITE, ae * 0.8 * dim, Align::Center);
             }
         }
-        let name = crate::shelf::name(p);
+        let name = raw(&crate::shelf::name(p));
         let (nx, nw, ny) = (x + si(6), tw - si(12), iy + d + si(5));
         if c.measure(&name, &f.label) > nw {
             scroll_text(c, nx, ny, nw, si(18), &name, &f.label, WHITE, ae * dim, dpi);
@@ -1313,13 +1319,13 @@ pub(super) fn permit(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     let pad = si(14);
     // a burnt-orange card, like Claude's on Genel
     c.surface_grad(a.l as f32, a.t as f32, a.w() as f32, a.h() as f32, sf(18.0), 0xD9772F, 0x5A250C, ae);
-    let head = if project.is_empty() { "Claude izin istiyor".to_string() } else { format!("Claude izin istiyor · {project}") };
+    let head = if project.is_empty() { "Claude izin istiyor".to_string() } else { raw(&format!("{} · {project}", crate::i18n::t("Claude izin istiyor"))) };
     c.text(a.l + pad, a.t + si(10), a.w() - pad * 2, si(16), &upper(&head), &f.caps_bold, WHITE, ae * 0.85, Align::Left);
-    c.text(a.l + pad, a.t + si(30), a.w() - pad * 2, si(30), tool, &f.hero, WHITE, ae, Align::Left);
+    c.text(a.l + pad, a.t + si(30), a.w() - pad * 2, si(30), &raw(tool), &f.hero, WHITE, ae, Align::Left);
     let bh = si(32);
     let by = a.b - pad - bh;
     let tw = a.w() - pad * 2;
-    c.text_wrap(a.l + pad, a.t + si(64), tw, (by - si(8) - (a.t + si(64))).max(si(18)), 0, text, &f.sub, WHITE, ae * 0.85, si(4));
+    c.text_wrap(a.l + pad, a.t + si(64), tw, (by - si(8) - (a.t + si(64))).max(si(18)), 0, &raw(text), &f.sub, WHITE, ae * 0.85, si(4));
     // İzin ver on the right, Reddet beside it
     let mut x = a.r - pad;
     for (lbl, primary, allow) in [("İzin ver", true, true), ("Reddet", false, false)] {

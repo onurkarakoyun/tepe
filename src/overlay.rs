@@ -26,6 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::i18n::raw;
 use crate::battery::{self, Battery, Kind};
 use crate::canvas::{lerp_color, Align, Canvas, Font};
 use crate::claude::{self, CState, Session};
@@ -1223,7 +1224,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         _ if notice.is_some() => notice.map(|n| Compact { lead: Lead::Glyph("\u{E7B8}", 0x7FB8FF), title: n.0, dim: false }),
         Some(s) => Some(Compact {
             lead: Lead::Orb(s.state),
-            title: if s.detail.is_empty() { s.project.clone() } else { format!("{} · {}", s.project, s.detail) },
+            title: if s.detail.is_empty() { raw(&s.project) } else { raw(&format!("{} · {}", s.project, crate::i18n::mixed_plain(&s.detail))) },
             dim: false,
         }),
         None if extras::TIMER.lock().unwrap().active() => {
@@ -1244,11 +1245,11 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 String::new()
             } else if let Some(cur) = (neo && e.set.lyrics).then(|| lyrics::at(position(m))).flatten().map(|l| l.0).filter(|l| !l.trim().is_empty()) {
                 // the new look sings along in the small notch
-                cur
+                raw(&cur)
             } else if m.artist.trim().is_empty() {
-                m.title.clone()
+                raw(&m.title)
             } else {
-                format!("{} · {}", m.title, m.artist)
+                raw(&format!("{} · {}", m.title, m.artist))
             },
             dim: !m.playing,
         }),
@@ -1428,14 +1429,14 @@ fn render_island(h: HWND, e: &Env) -> bool {
             let mut x = tx;
             crest(&mut c, &g.home_id, x, la * ha);
             x += goal_crest + si(10);
-            let w1 = c.measure(&g.home, hf);
-            c.text(x, 0, w1 + si(2), ch, &g.home, hf, WHITE, la * ha, Align::Left);
+            let w1 = c.measure(&raw(&g.home), hf);
+            c.text(x, 0, w1 + si(2), ch, &raw(&g.home), hf, WHITE, la * ha, Align::Left);
             x += w1 + si(16);
             let w2 = c.measure(&score, &f.mid);
             c.text(x, 0, w2 + si(2), ch, &score, &f.mid, 0x5BD68A, la, Align::Left);
             x += w2 + si(16);
-            let w3 = c.measure(&g.away, af);
-            c.text(x, 0, w3 + si(2), ch, &g.away, af, WHITE, la * aa, Align::Left);
+            let w3 = c.measure(&raw(&g.away), af);
+            c.text(x, 0, w3 + si(2), ch, &raw(&g.away), af, WHITE, la * aa, Align::Left);
             x += w3 + si(10);
             crest(&mut c, &g.away_id, x, la * aa);
         }
@@ -1826,8 +1827,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     let bw = si(32);
                                     let room2 = w >= si(220);
                                     let tw2 = x + w - si(10) - if room2 { bw + si(8) } else { 0 } - tx;
-                                    scroll_text(&mut c, tx, y + h / 2 - si(19), tw2, si(20), &md.title, &f.title, WHITE, ae, e.dpi);
-                                    scroll_text(&mut c, tx, y + h / 2, tw2, si(18), &md.artist, &f.sub, WHITE, ae * 0.6, e.dpi);
+                                    scroll_text(&mut c, tx, y + h / 2 - si(19), tw2, si(20), &raw(&md.title), &f.title, WHITE, ae, e.dpi);
+                                    scroll_text(&mut c, tx, y + h / 2, tw2, si(18), &raw(&md.artist), &f.sub, WHITE, ae * 0.6, e.dpi);
                                     if room2 {
                                         let bx = x + w - si(10) - bw;
                                         let byy = y + (h - bw) / 2;
@@ -1842,7 +1843,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             },
                             1 => {
                                 let (st, line) = match headline(&sessions).or(sessions.first()) {
-                                    Some(s) => (s.state, s.project.clone()),
+                                    Some(s) => (s.state, raw(&s.project)),
                                     None if claude::hooks_installed() => (CState::Idle, "Boşta".into()),
                                     None => (CState::Idle, "Bağlı değil".into()),
                                 };
@@ -1871,8 +1872,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     draw_cover(&mut c, cover.as_deref(), ml as f32, (mt + si(2)) as f32, cs as f32, sf(14.0), false, &f.icon, ae);
                     let rx = ml + cs + si(16);
                     let rw = mr - rx;
-                    scroll_text(&mut c, rx, mt, rw, si(24), &md.title, &f.title_big, WHITE, ae, e.dpi);
-                    scroll_text(&mut c, rx, mt + si(24), rw, si(18), &md.artist, &f.sub, WHITE, ae * 0.65, e.dpi);
+                    scroll_text(&mut c, rx, mt, rw, si(24), &raw(&md.title), &f.title_big, WHITE, ae, e.dpi);
+                    scroll_text(&mut c, rx, mt + si(24), rw, si(18), &raw(&md.artist), &f.sub, WHITE, ae * 0.65, e.dpi);
                     let ctl_y = mt + si(44);
                     let bh2 = si(30);
                     let mut bx = rx - si(6);
@@ -1918,8 +1919,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     if e.set.lyrics {
                         match lyrics::at(position(md)) {
                             Some((cur, next)) => {
-                                c.text(ml, ly, mw, si(24), &cur, &f.lyric, WHITE, ae, Align::Left);
-                                c.text(ml, ly + si(24), mw, si(18), &next, &f.sub, WHITE, ae * 0.42, Align::Left);
+                                c.text(ml, ly, mw, si(24), &raw(&cur), &f.lyric, WHITE, ae, Align::Left);
+                                c.text(ml, ly + si(24), mw, si(18), &raw(&next), &f.sub, WHITE, ae * 0.42, Align::Left);
                             }
                             None => c.text(ml, ly + si(6), mw, si(18), "Bu şarkının sözleri bulunamadı", &f.sub, WHITE, ae * 0.32, Align::Left),
                         }
@@ -1939,7 +1940,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     c.text(ml, mb - si(18), mw, si(18), &format!("{msg} · {hint}"), &f.small, WHITE, ae * 0.4, Align::Left);
                 }
                 Some(s) => {
-                    let title = if s.prompt.is_empty() { s.project.clone() } else { s.prompt.clone() };
+                    let title = raw(if s.prompt.is_empty() { &s.project } else { &s.prompt });
                     let lw = si(220);
                     scroll_text(&mut c, ml, mt, mw - lw - si(12), si(24), &title, &f.title_big, WHITE, ae, e.dpi);
                     draw_limits(&mut c, mr - lw, mt - si(3), lw, &f, ae, e.dpi);
@@ -1947,7 +1948,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let ly = mt + si(30);
                     let lh2 = si(64);
                     card(&mut c, ml, ly, mw, lh2, sf(10.0), ae);
-                    c.text(ml + si(10), ly + si(4), mw - si(20), si(16), &upper(&s.project), &f.label, WHITE, ae * 0.45, Align::Left);
+                    c.text(ml + si(10), ly + si(4), mw - si(20), si(16), &upper(&raw(&s.project)), &f.label, WHITE, ae * 0.45, Align::Left);
                     let others = sessions.len().saturating_sub(1);
                     let us = crate::usage::USAGE.lock().unwrap().clone();
                     let mut right = match us.window_start {
@@ -1964,10 +1965,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         let newest = i + 1 == lines.len();
                         let col = if newest { 0xF7B08C } else { WHITE };
                         c.text(ml + si(10), yy, si(14), si(18), "›", &f.mono, col, ae * 0.8, Align::Left);
-                        scroll_text(&mut c, ml + si(24), yy, mw - si(34), si(18), l, &f.mono, WHITE, ae * if newest { 0.95 } else { 0.55 }, e.dpi);
+                        scroll_text(&mut c, ml + si(24), yy, mw - si(34), si(18), &crate::i18n::mixed(l), &f.mono, WHITE, ae * if newest { 0.95 } else { 0.55 }, e.dpi);
                     }
                     if lines.is_empty() {
-                        c.text(ml + si(10), ly + si(26), mw - si(20), si(18), &s.detail, &f.mono, WHITE, ae * 0.7, Align::Left);
+                        c.text(ml + si(10), ly + si(26), mw - si(20), si(18), &crate::i18n::mixed(&s.detail), &f.mono, WHITE, ae * 0.7, Align::Left);
                     }
                     // steps
                     let sy = ly + lh2 + si(12);
@@ -2061,7 +2062,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         card(&mut c, x, y, cw2, chh, sf(12.0), ae);
                         let top = if tall { si(10) } else { si(6) };
                         c.text(x + si(10), y + top, si(22), si(20), kind_icon(b.kind), &f.icon, WHITE, ae * 0.9, Align::Left);
-                        scroll_text(&mut c, x + si(32), y + top, cw2 - si(42), si(20), &b.name, &f.small, WHITE, ae * 0.65, e.dpi);
+                        scroll_text(&mut c, x + si(32), y + top, cw2 - si(42), si(20), &raw(&b.name), &f.small, WHITE, ae * 0.65, e.dpi);
                         let (num, col) = match b.level {
                             Some(l) => (format!("%{l}"), level_color(Some(l), b.charging, WHITE)),
                             None => ("–".into(), 0x9A9A9A),
@@ -2230,7 +2231,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let rw = mr - rx;
                     c.surface((rx - si(8)) as f32, mt as f32, 1.0, (mh - si(4)) as f32, 0.0, WHITE, 0.08 * ae);
                     let (_, sm, sd) = extras::civil_from_days(sel);
-                    let wd = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"][extras::weekday(sel) as usize];
+                    let wd = crate::i18n::day_full((extras::weekday(sel) as usize + 1) % 7);
                     let head = match sel - today {
                         0 => format!("Bugün · {sd} {}", crate::i18n::month_full((sm - 1) as usize)),
                         1 => format!("Yarın · {sd} {}", crate::i18n::month_full((sm - 1) as usize)),
@@ -2257,7 +2258,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             c.fill_rrect((rx + si(5)) as f32, (y + si(6)) as f32, sf(3.0), (rh - si(16)) as f32, sf(1.5), cc, ae);
                             let tl = evt.min.map_or("Tüm gün".to_string(), |m| format!("{:02}:{:02}", m / 60, m % 60));
                             c.text(rx + si(14), y, si(52), rh - si(4), &tl, &f.label, WHITE, ae * 0.6, Align::Left);
-                            scroll_text(&mut c, rx + si(66), y, rw - si(74), rh - si(4), &evt.title, &f.body, WHITE, ae, e.dpi);
+                            scroll_text(&mut c, rx + si(66), y, rw - si(74), rh - si(4), &raw(&evt.title), &f.body, WHITE, ae, e.dpi);
                         }
                     }
                 }
@@ -2280,7 +2281,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         match clip {
                             extras::Clip::Text(t) => {
                                 let one: String = t.chars().take(300).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-                                c.text(ml + si(12), y, mw - si(110), rh - si(4), &one, &f.body, WHITE, ae * 0.9, Align::Left);
+                                c.text(ml + si(12), y, mw - si(110), rh - si(4), &raw(&one), &f.body, WHITE, ae * 0.9, Align::Left);
                             }
                             extras::Clip::Image(img) => {
                                 let ts = rh - si(10);
@@ -2335,8 +2336,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         }
                         let tx = ml + si(34);
                         let tw = mw - si(70) - si(40) - si(34);
-                        c.text(tx, y + si(2), tw, si(16), &n.title, &f.title, WHITE, ae, Align::Left);
-                        c.text(tx, y + si(17), tw, si(14), &n.body.replace('\n', "  ·  "), &f.small, WHITE, ae * 0.55, Align::Left);
+                        c.text(tx, y + si(2), tw, si(16), &crate::i18n::mixed(&n.title), &f.title, WHITE, ae, Align::Left);
+                        c.text(tx, y + si(17), tw, si(14), &raw(&crate::i18n::mixed_plain(&n.body).replace('\n', "  ·  ")), &f.small, WHITE, ae * 0.55, Align::Left);
                         let ago = now - n.at;
                         let when = if ago < 60 { "şimdi".to_string() } else if ago < 3600 { format!("{} dk", ago / 60) } else { clock_at(n.at) };
                         c.text(ml + mw - si(70) - si(48), y, si(40), hgt, &when, &f.small, WHITE, ae * 0.45, Align::Right);
@@ -2467,7 +2468,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             match it {
                                 Item::Head(lg, n) => {
                                     c.fill_rrect(ml as f32, (y + si(5)) as f32, sf(3.0), sf(10.0), sf(1.5), 0xF7B08C, ae);
-                                    c.text(ml + si(9), y, mw / 2, hh2, LEAGUES[*lg].1, &f.label, WHITE, ae * 0.85, Align::Left);
+                                    c.text(ml + si(9), y, mw / 2, hh2, &raw(LEAGUES[*lg].1), &f.label, WHITE, ae * 0.85, Align::Left);
                                     c.text(mr - si(60), y, si(60), hh2, &format!("{n} maç"), &f.small, WHITE, ae * 0.35, Align::Right);
                                 }
                                 Item::Row(k, m) => {
@@ -2500,7 +2501,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                         }
                                         let lost = m.phase == Phase::Done && goals < other;
                                         let fw = if m.phase != Phase::Pre && goals > other { &f.title } else { &f.body };
-                                        c.text(tx + si(20), ry, mw / 2 - si(20), lh, name, fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
+                                        c.text(tx + si(20), ry, mw / 2 - si(20), lh, &raw(name), fw, WHITE, ae * if lost { 0.55 } else { 1.0 }, Align::Left);
                                         if m.phase != Phase::Pre {
                                             let sc = if m.phase == Phase::Live { red } else { WHITE };
                                             c.text(scx - si(24), ry, si(20), lh, &goals.to_string(), &f.title, sc, ae * if lost { 0.55 } else { 1.0 }, Align::Right);
@@ -2509,7 +2510,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     // the right side: the latest goal, or the favourite's star
                                     let ix = tx + mw / 2 + si(6);
                                     let info = m.events.iter().rev().find(|e| e.kind.goal()).map(|e| format!("\u{26BD} {} {}", e.min, e.player.rsplit(' ').next().unwrap_or(""))).unwrap_or_default();
-                                    c.text(ix, y, scx - si(36) - ix, hgt, &info, &f.small, WHITE, ae * 0.55, Align::Right);
+                                    c.text(ix, y, scx - si(36) - ix, hgt, &raw(&info), &f.small, WHITE, ae * 0.55, Align::Right);
                                     c.surface((scx - si(30)) as f32, (y + si(7)) as f32, sf(1.0), (hgt - si(14)) as f32, 0.0, WHITE, 0.1 * ae);
                                     let star = if m.fav { "\u{E735}" } else { "\u{E734}" };
                                     c.text(mr - si(30), y, si(24), hgt, star, &f.small_icon, if m.fav { 0xF7B08C } else { WHITE }, ae * if m.fav { 1.0 } else { 0.3 }, Align::Center);
@@ -2549,7 +2550,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         for (i, a) in apps.iter().enumerate().skip(start).take(per) {
                             let y = top + (i - start) as i32 * rh;
                             let hgt = rh - si(4);
-                            c.text(ml + si(4), y, nw - si(8), hgt, &a.name, &f.body, WHITE, ae * if a.muted { 0.45 } else { 0.95 }, Align::Left);
+                            c.text(ml + si(4), y, nw - si(8), hgt, &raw(&a.name), &f.body, WHITE, ae * if a.muted { 0.45 } else { 0.95 }, Align::Left);
                             let mx = mr - si(26);
                             let mi = if a.muted || a.vol == 0.0 { "\u{E74F}" } else { "\u{E767}" };
                             c.text(mx, y, si(24), hgt, mi, &f.small_icon, if a.muted { 0xFF6B6B } else { WHITE }, ae * 0.8, Align::Center);
@@ -2589,7 +2590,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                     c.surface(x as f32, y as f32, cw as f32, hgt as f32, sf(8.0), WHITE, 0.07 * ae);
                                     c.text(x + si(8), y, si(16), hgt, "\u{E768}", &f.small_icon, orange, ae * 0.8, Align::Left);
                                     let epic = game.store == "Epic";
-                                    c.text(x + si(26), y, cw - if epic { si(64) } else { si(32) }, hgt, &game.name, &f.body, WHITE, ae, Align::Left);
+                                    c.text(x + si(26), y, cw - if epic { si(64) } else { si(32) }, hgt, &raw(&game.name), &f.body, WHITE, ae, Align::Left);
                                     if epic {
                                         c.text(x + cw - si(40), y, si(34), hgt, "Epic", &f.label, WHITE, ae * 0.35, Align::Right);
                                     }
@@ -2718,8 +2719,8 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let sx = tx + c.measure(&temp, &f.big_left) + si(12);
                     c.text(sx, mt + si(4), si(220), si(18), extras::sky(w.code), &f.title, WHITE, ae, Align::Left);
                     let range = match w.daily.first() {
-                        Some(d) => format!("Bağcılar · En yüksek {:.0}° · En düşük {:.0}°", d.1, d.2),
-                        None => "Bağcılar".into(),
+                        Some(d) => raw(&format!("Bağcılar · {} {:.0}° · {} {:.0}°", crate::i18n::t("En yüksek"), d.1, crate::i18n::t("En düşük"), d.2)),
+                        None => raw("Bağcılar"),
                     };
                     c.text(sx, mt + si(22), mw - (sx - ml) - si(150), si(16), &range, &f.sub, WHITE, ae * 0.55, Align::Left);
                     // Saatlik / 7 gün
@@ -2826,7 +2827,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let canw = c.measure("Vazgeç", &f.sub) + si(24);
                 let bx2 = mr - addw;
                 let bx1 = bx2 - si(6) - canw;
-                scroll_text(&mut c, ml, mt - si(4), bx1 - ml - si(10), bh, &text, &f.title, WHITE, ae, e.dpi);
+                scroll_text(&mut c, ml, mt - si(4), bx1 - ml - si(10), bh, &raw(&text), &f.title, WHITE, ae, e.dpi);
                 let sp = motion::swell(motion::key("draft-btn", 0), bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32);
                 let (sx, sy, sw, sh) = motion::swollen(bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32, sp);
                 c.surface(sx, sy, sw, sh, sh / 2.0, WHITE, 0.09 * ae);
@@ -2973,9 +2974,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         let xw = si(28);
                         let tx = ml + si(28);
                         let tw = mw - si(28) - lw - xw - si(6);
-                        scroll_text(&mut c, tx, y, tw, h, &t.text, &f.body, WHITE, ae * if t.done { 0.4 } else { 0.92 }, e.dpi);
+                        scroll_text(&mut c, tx, y, tw, h, &raw(&t.text), &f.body, WHITE, ae * if t.done { 0.4 } else { 0.92 }, e.dpi);
                         if t.done {
-                            let sw2 = c.measure(&t.text, &f.body).min(tw);
+                            let sw2 = c.measure(&raw(&t.text), &f.body).min(tw);
                             c.fill_rrect(tx as f32, (y + h / 2) as f32, sw2 as f32, sf(1.0), 0.0, WHITE, 0.4 * ae);
                         }
                         if !lbl.is_empty() {
@@ -3010,7 +3011,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     for (i, n) in notes.iter().enumerate().skip(start).take(per) {
                         let y = mt + (i - start) as i32 * rh;
                         c.fill_rrect((ml + si(4)) as f32, (y + rh / 2 - si(5)) as f32, sf(4.0), sf(4.0), sf(2.0), 0xF7B08C, ae);
-                        scroll_text(&mut c, ml + si(16), y, mw - si(52), rh - si(4), n, &f.body, WHITE, ae * 0.92, e.dpi);
+                        scroll_text(&mut c, ml + si(16), y, mw - si(52), rh - si(4), &raw(n), &f.body, WHITE, ae * 0.92, e.dpi);
                         c.text(mr - si(26), y, si(24), rh - si(4), ICON_CLEAR, &f.icon, WHITE, ae * 0.4, Align::Center);
                         hits.push((RECT { left: mr - si(28), top: y, right: mr, bottom: y + rh - si(4) }, Hit::NoteDel(i)));
                     }
@@ -3197,7 +3198,7 @@ fn shelve(files: Vec<std::path::PathBuf>) {
         return;
     }
     crate::shelf::add(&files);
-    let msg = if files.len() == 1 { format!("Rafa kondu · {}", crate::shelf::name(&files[0])) } else { format!("{} dosya rafa kondu", files.len()) };
+    let msg = if files.len() == 1 { raw(&format!("{} · {}", crate::i18n::t("Rafa kondu"), crate::shelf::name(&files[0]))) } else { format!("{} dosya rafa kondu", files.len()) };
     UI.with(|u| {
         let mut u = u.borrow_mut();
         u.tab = Tab::Tray;
@@ -3658,7 +3659,7 @@ fn on_update(h: HWND) {
     let set = state::settings();
     let mut tip = String::from(state::APP);
     if let Some(s) = headline(&claude::snapshot()) {
-        tip.push_str(&format!("\nClaude · {}: {}", s.project, s.detail));
+        tip.push_str(&format!("\nClaude · {}: {}", s.project, crate::i18n::mixed_plain(&s.detail)));
     }
     if let Some(m) = &media {
         tip.push_str("\n♪ ");
@@ -3838,7 +3839,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     if let Some(FbPage::Team(tid, tname)) = page {
         back(c, hits);
         crest(c, &tid, ml + hh + si(8), mt + si(2), sf(20.0));
-        c.text(ml + hh + si(34), mt, mw / 2, hh, &tname, &f.title_big, WHITE, ae, Align::Left);
+        c.text(ml + hh + si(34), mt, mw / 2, hh, &raw(&tname), &f.title_big, WHITE, ae, Align::Left);
         let team = crate::football::TEAM.lock().unwrap().clone();
         let t = match team {
             None => return note(c, "Takım yükleniyor…"),
@@ -3867,17 +3868,18 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
                 c.text(x + si(7), y, si(36), rh - si(3), &format!("{d:02}.{mo:02}"), &f.small, WHITE, ae * 0.55, Align::Left);
                 // competition tag
                 let cx = x + si(42);
-                let tw = c.measure(&g.comp, &f.small) + si(8);
+                let tw = c.measure(&raw(&g.comp), &f.small) + si(8);
                 c.surface(cx as f32, (y + si(4)) as f32, tw as f32, (rh - si(11)) as f32, sf(4.0), WHITE, 0.1 * ae);
-                c.text(cx, y, tw, rh - si(3), &g.comp, &f.small, WHITE, ae * 0.75, Align::Center);
+                c.text(cx, y, tw, rh - si(3), &raw(&g.comp), &f.small, WHITE, ae * 0.75, Align::Center);
                 let ox = cx + tw + si(6);
                 crest(c, &g.opp_id, ox, y + si(3), sf(15.0));
-                let opp = format!("{}{}", if g.at_home { "" } else { "@ " }, g.opp);
+                let opp = raw(&format!("{}{}", if g.at_home { "" } else { "@ " }, g.opp));
                 let right = if g.score.is_some() { si(52) } else { si(40) };
                 c.text(ox + si(19), y, x + cw - right - (ox + si(19)), rh - si(3), &opp, &f.body, WHITE, ae, Align::Left);
                 match g.score {
                     Some((a, b)) => {
-                        let (lt, col2) = if a > b { ("G", 0x5BD68A) } else if a < b { ("M", red) } else { ("B", 0x9A9A9A) };
+                        let en = crate::i18n::en();
+                        let (lt, col2) = if a > b { (if en { "W" } else { "G" }, 0x5BD68A) } else if a < b { (if en { "L" } else { "M" }, red) } else { (if en { "D" } else { "B" }, 0x9A9A9A) };
                         let bx = x + cw - si(22);
                         c.text(bx - si(32), y, si(30), rh - si(3), &format!("{a}-{b}"), &f.label, WHITE, ae * 0.9, Align::Right);
                         c.fill_rrect(bx as f32, (y + si(4)) as f32, sf(15.0), sf(14.0), sf(4.0), col2, ae);
@@ -3904,13 +3906,13 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     let hy = mt - si(2);
     let hl = hh + si(4);
     let hx = mid - sw / 2 - nw - si(6);
-    c.text(hx, hy, nw, hl, &d.home.1, &f.title_big, WHITE, ae, Align::Right);
-    let tw = c.measure(&d.home.1, &f.title_big).min(nw);
+    c.text(hx, hy, nw, hl, &raw(&d.home.1), &f.title_big, WHITE, ae, Align::Right);
+    let tw = c.measure(&raw(&d.home.1), &f.title_big).min(nw);
     crest(c, &d.home.0, mid - sw / 2 - si(6) - tw - si(26), hy + hl / 2 - si(10), sf(20.0));
     hits.push((RECT { left: hx - si(26), top: hy, right: mid - sw / 2, bottom: hy + hl }, Hit::FbTeam(true)));
     let ax = mid + sw / 2 + si(6);
-    c.text(ax, hy, nw, hl, &d.away.1, &f.title_big, WHITE, ae, Align::Left);
-    let tw = c.measure(&d.away.1, &f.title_big).min(nw);
+    c.text(ax, hy, nw, hl, &raw(&d.away.1), &f.title_big, WHITE, ae, Align::Left);
+    let tw = c.measure(&raw(&d.away.1), &f.title_big).min(nw);
     crest(c, &d.away.0, ax + tw + si(6), hy + hl / 2 - si(10), sf(20.0));
     hits.push((RECT { left: mid + sw / 2, top: hy, right: ax + nw + si(26), bottom: hy + hl }, Hit::FbTeam(false)));
     let score = if d.phase == Phase::Pre { "–".to_string() } else { format!("{} - {}", d.hs, d.aws) };
@@ -3921,7 +3923,7 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
         c.fill_rrect((mid - cw2 / 2 - si(10)) as f32, (hy + hl + si(5)) as f32, sf(6.0), sf(6.0), sf(3.0), red, ae);
     }
     c.text(mid - sw, hy + hl, sw * 2, si(16), &d.clock, &f.label, ccol, ae * 0.85, Align::Center);
-    c.text(mid + sw, hy + hl, mr - mid - sw, si(16), &d.comp, &f.small, WHITE, ae * 0.4, Align::Right);
+    c.text(mid + sw, hy + hl, mr - mid - sw, si(16), &raw(&d.comp), &f.small, WHITE, ae * 0.4, Align::Right);
     // sub-tabs: summary / line-ups
     let py = hy + hl;
     let mut px = ml;
@@ -3979,9 +3981,9 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
                     c.text(x - si(3), y, si(20), si(14), &pl.num, &f.small, 0x101010, ae, Align::Center);
                     let nw = (span / (n - 1) - si(18)).clamp(si(30), si(54));
                     if home {
-                        c.text(x + si(16), y, nw, si(14), &pl.name, &f.small, WHITE, ae * 0.9, Align::Left);
+                        c.text(x + si(16), y, nw, si(14), &raw(&pl.name), &f.small, WHITE, ae * 0.9, Align::Left);
                     } else {
-                        c.text(x - nw - si(2), y, nw, si(14), &pl.name, &f.small, WHITE, ae * 0.9, Align::Right);
+                        c.text(x - nw - si(2), y, nw, si(14), &raw(&pl.name), &f.small, WHITE, ae * 0.9, Align::Right);
                     }
                 }
             }
@@ -4021,11 +4023,12 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
             _ => e.player.clone(),
         };
         let who = match e.kind {
-            Kind::OwnGoal => format!("{name} (k.k.)"),
-            Kind::PenGoal => format!("{name} (pen.)"),
-            Kind::PenMiss => format!("{name} kaçırdı"),
+            Kind::OwnGoal => format!("{name} {}", crate::i18n::t("(k.k.)")),
+            Kind::PenGoal => format!("{name} {}", crate::i18n::t("(pen.)")),
+            Kind::PenMiss => format!("{name} {}", crate::i18n::t("kaçırdı")),
             _ => name,
         };
+        let who = raw(&who);
         let half = ew / 2;
         let x = if e.home { ml } else { ml + half };
         c.text(x, y, si(30), rh, &e.min, &f.label, WHITE, ae * 0.5, Align::Left);
@@ -4135,7 +4138,7 @@ fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String,
                     _ if ev.day == today + 1 => "Yarın".into(),
                     _ => format!("{} gün sonra", ev.day - today),
                 };
-                ("\u{E787}", 0xF7B08C, format!("Takvim · {when}"), ev.title.clone(), Some(Tab::Calendar))
+                ("\u{E787}", 0xF7B08C, format!("Takvim · {when}"), raw(&ev.title), Some(Tab::Calendar))
             }
             None => ("\u{E787}", grey, "Takvim".into(), "Yaklaşan bir şey yok".into(), Some(Tab::Calendar)),
         },
@@ -4158,7 +4161,7 @@ fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String,
                     let (today, now) = extras::today();
                     let (when, col) = todo_due(&ts[i], today, now);
                     let lbl = if when.is_empty() { format!("Yapılacak · {}", open.len()) } else { format!("Yapılacak · {when}") };
-                    ("\u{E73A}", if when.is_empty() { 0x9AD0A0 } else { col }, lbl, ts[i].text.clone(), Some(Tab::Todo))
+                    ("\u{E73A}", if when.is_empty() { 0x9AD0A0 } else { col }, lbl, raw(&ts[i].text), Some(Tab::Todo))
                 }
                 None => ("\u{E73A}", grey, "Yapılacaklar".into(), "Hepsi tamam".into(), Some(Tab::Todo)),
             }
@@ -4168,10 +4171,10 @@ fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String,
             let ms = crate::football::MATCHES.lock().unwrap().clone().unwrap_or_default();
             let m = ms.iter().find(|m| m.phase == Phase::Live && m.fav).or(ms.iter().find(|m| m.phase == Phase::Live)).or(ms.iter().find(|m| m.fav)).or(ms.first());
             match m {
-                Some(m) if m.phase == Phase::Pre => ("\u{26BD}", WHITE, format!("Futbol · {:02}:{:02}", m.min / 60, m.min % 60), format!("{} - {}", m.home, m.away), Some(Tab::Football)),
+                Some(m) if m.phase == Phase::Pre => ("\u{26BD}", WHITE, format!("Futbol · {:02}:{:02}", m.min / 60, m.min % 60), raw(&format!("{} - {}", m.home, m.away)), Some(Tab::Football)),
                 Some(m) => {
                     let lbl = if m.phase == Phase::Live { format!("Canlı · {}", m.clock) } else { "Futbol · MS".into() };
-                    ("\u{26BD}", if m.phase == Phase::Live { 0xFF4D4D } else { WHITE }, lbl, format!("{} {}-{} {}", m.home_abbr, m.hs, m.aws, m.away_abbr), Some(Tab::Football))
+                    ("\u{26BD}", if m.phase == Phase::Live { 0xFF4D4D } else { WHITE }, lbl, raw(&format!("{} {}-{} {}", m.home_abbr, m.hs, m.aws, m.away_abbr)), Some(Tab::Football))
                 }
                 None => ("\u{26BD}", grey, "Futbol".into(), "Maç yok".into(), Some(Tab::Football)),
             }
@@ -4182,7 +4185,7 @@ fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String,
             ("\u{E950}", 0x7FB8FF, "Sistem".into(), format!("CPU %{:.0} · RAM %{:.0}", s.cpu, ram), Some(Tab::System))
         }
         7 => match batts.iter().filter_map(|b| b.level.map(|l| (l, b))).min_by_key(|x| x.0) {
-            Some((l, b)) => ("\u{E83F}", level_color(Some(l), false, 0x6CCB5F), "En düşük pil".into(), format!("{} %{l}", b.name), Some(Tab::Devices)),
+            Some((l, b)) => ("\u{E83F}", level_color(Some(l), false, 0x6CCB5F), "En düşük pil".into(), raw(&format!("{} %{l}", b.name)), Some(Tab::Devices)),
             None => ("\u{E83F}", grey, "Piller".into(), "Cihaz yok".into(), Some(Tab::Devices)),
         },
         8 => {
@@ -4197,7 +4200,7 @@ fn home_info(i: usize, batts: &[Battery]) -> (&'static str, u32, String, String,
             let n = crate::notifs::NOTIFS.lock().unwrap();
             let unread = crate::notifs::UNREAD.load(Ordering::Relaxed);
             match n.front() {
-                Some(x) => ("\u{EA8F}", if unread > 0 { 0xFF6B6B } else { WHITE }, if unread > 0 { format!("{unread} yeni bildirim") } else { "Bildirimler".into() }, x.title.clone(), Some(Tab::Notifs)),
+                Some(x) => ("\u{EA8F}", if unread > 0 { 0xFF6B6B } else { WHITE }, if unread > 0 { format!("{unread} yeni bildirim") } else { "Bildirimler".into() }, crate::i18n::mixed(&x.title), Some(Tab::Notifs)),
                 None => ("\u{EA8F}", grey, "Bildirimler".into(), "Bildirim yok".into(), Some(Tab::Notifs)),
             }
         }
@@ -4598,7 +4601,7 @@ fn draw_usage(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, f: &Fonts, ae: f32
         let col = if i == 6 { orange } else { WHITE };
         c.fill_rrect(bx as f32, bb as f32 - bh, (bw - si(6)) as f32, bh, sf(2.0), col, if i == 6 { ae } else { 0.35 * ae });
         let wd = extras::weekday(today - (6 - i as i64));
-        c.text(bx, bb + si(3), bw - si(6), si(14), ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pa"][wd as usize], &f.small, WHITE, ae * 0.45, Align::Center);
+        c.text(bx, bb + si(3), bw - si(6), si(14), &*if crate::i18n::en() { ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"][wd as usize] } else { ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pa"][wd as usize] }, &f.small, WHITE, ae * 0.45, Align::Center);
     }
 }
 
@@ -5143,7 +5146,7 @@ fn on_click(h: HWND, lp: LPARAM) {
             if let Some(dir) = crate::shelf::transfer(h, &files, mv) {
                 let n = files.len();
                 let place = crate::shelf::name(&dir);
-                let msg = if mv { format!("{n} dosya taşındı · {place}") } else { format!("{n} dosya kopyalandı · {place}") };
+                let msg = raw(&format!("{} · {place}", crate::i18n::t(&if mv { format!("{n} dosya taşındı") } else { format!("{n} dosya kopyalandı") })));
                 UI.with(|u| u.borrow_mut().notice = Some((msg, Instant::now())));
             }
             render();
@@ -5408,7 +5411,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             let came = crate::shelf::take_arrived();
             if !came.is_empty() {
-                let msg = if came.len() == 1 { format!("Rafa geldi · {}", crate::shelf::name(&came[0])) } else { format!("{} dosya rafa geldi", came.len()) };
+                let msg = if came.len() == 1 { raw(&format!("{} · {}", crate::i18n::t("Rafa geldi"), crate::shelf::name(&came[0]))) } else { format!("{} dosya rafa geldi", came.len()) };
                 UI.with(|u| u.borrow_mut().notice = Some((msg, Instant::now())));
             }
             on_update(state::overlay());

@@ -107,7 +107,8 @@ enum Ctrl {
     Toggle(bool, Act),
     Info(String, u32),
     /// several on/off pills that wrap: (name, on, action)
-    Chips(Vec<(&'static str, bool, Act)>),
+    /// the flag: the names are content (league names), never translated
+    Chips(Vec<(&'static str, bool, Act)>, bool),
 }
 
 struct Row {
@@ -272,14 +273,15 @@ impl Painter<'_> {
                     self.hits.push((RECT { left: x, top: y, right: x + w, bottom: y + h }, act));
                 }
             }
-            Ctrl::Chips(chips) => {
+            Ctrl::Chips(chips, verbatim) => {
+                let nm = |n: &str| if verbatim { crate::i18n::raw(n) } else { n.to_string() };
                 let (ph, gap) = (self.s(26), self.s(6));
                 let x0 = right - self.s(410);
                 let lines = {
                     // lay out first to center the block vertically
                     let (mut x, mut n) = (x0, 1);
                     for (name, ..) in &chips {
-                        let pw = self.c.measure(name, &self.f_sub) + self.s(22);
+                        let pw = self.c.measure(&nm(name), &self.f_sub) + self.s(22);
                         if x + pw > right {
                             x = x0;
                             n += 1;
@@ -290,7 +292,7 @@ impl Painter<'_> {
                 };
                 let (mut x, mut py) = (x0, y + (h - (lines * ph + (lines - 1) * gap)) / 2);
                 for (name, on, act) in chips {
-                    let pw = self.c.measure(name, &self.f_sub) + self.s(22);
+                    let pw = self.c.measure(&nm(name), &self.f_sub) + self.s(22);
                     if x + pw > right {
                         x = x0;
                         py += ph + gap;
@@ -302,7 +304,7 @@ impl Painter<'_> {
                         self.c.fill_rrect(xf, yf, pw as f32, ph as f32, ph as f32 / 2.0, 0x1F1F1F, a);
                         self.c.stroke_rrect(xf, yf, pw as f32, ph as f32, ph as f32 / 2.0, 1.0, 0x3C3C3C, a);
                     }
-                    self.c.text(x, py, pw, ph, name, &self.f_sub, if on { 0x000000 } else { WHITE }, a, Align::Center);
+                    self.c.text(x, py, pw, ph, &nm(name), &self.f_sub, if on { 0x000000 } else { WHITE }, a, Align::Center);
                     if r.enabled {
                         self.hits.push((RECT { left: x, top: py, right: x + pw, bottom: py + ph }, act));
                     }
@@ -514,7 +516,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                 }
                 n += 1;
                 let label = match info.get(i) {
-                    Some(Ok(name)) => name.clone(),
+                    Some(Ok(name)) => crate::i18n::raw(name),
                     Some(Err(e)) => format!("Takvim {} · {e}", n),
                     None => format!("Takvim {}", n),
                 };
@@ -551,7 +553,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
                     .iter()
                     .map(|b| {
                         let (t, c) = battery_text(b);
-                        Row { icon: Some(kind_icon(b.kind)), label: b.name.to_string(), sub: None, ctrl: Ctrl::Info(t, c), enabled: true, h: 0, mv: None }
+                        Row { icon: Some(kind_icon(b.kind)), label: crate::i18n::raw(&b.name), sub: None, ctrl: Ctrl::Info(t, c), enabled: true, h: 0, mv: None }
                     })
                     .collect()
             };
@@ -561,13 +563,13 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
             use crate::football;
             let teams = football::teams();
             let mut fav = row(
-                &if teams.is_empty() { "Favori takım yok".to_string() } else { teams.join(", ") },
+                &if teams.is_empty() { "Favori takım yok".to_string() } else { crate::i18n::raw(&teams.join(", ")) },
                 Some("Bu takımların golü, maç başı ve maç sonu bildirilir"),
                 Ctrl::Button("Takımları düzenle", Act::Teams),
             );
             fav.icon = Some("\u{E734}");
             let chips = football::LEAGUES.iter().enumerate().map(|(i, l)| (l.1, set.leagues & (1 << i) != 0, Act::League(i as u32))).collect();
-            let mut leagues = row("Ligler", None, Ctrl::Chips(chips));
+            let mut leagues = row("Ligler", None, Ctrl::Chips(chips, true));
             leagues.h = 132;
             p.card(
                 &mut y,
@@ -605,7 +607,7 @@ fn paint(c: &mut Canvas, dpi: u32, cw: i32, ch: i32) -> Vec<(RECT, Act)> {
         8 => {
             let names = crate::overlay::tab_names();
             let chips = names.iter().enumerate().skip(1).filter(|(i, _)| !crate::overlay::GONE_TABS.contains(i)).map(|(i, n)| (*n, set.tabs_hidden & (1 << i) == 0, Act::TabShow(i as u32))).collect();
-            let mut tabs = row("Sekmeler", None, Ctrl::Chips(chips));
+            let mut tabs = row("Sekmeler", None, Ctrl::Chips(chips, false));
             tabs.h = 110;
             p.card(&mut y, vec![tabs]);
             let names = crate::overlay::HOME_WIDGETS;
