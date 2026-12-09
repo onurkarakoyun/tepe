@@ -5392,7 +5392,10 @@ pub fn run() {
         claude::refresh_hook_path();
         // the exe may have moved: keep the start-with-Windows entry pointing at it
         // (on a thread: schtasks takes a moment)
-        if state::autostart_enabled() {
+        // (only an installed copy: a build run from elsewhere must not take
+        // the logon task over from it)
+        let installed = std::env::current_exe().ok().zip(crate::install::install_dir()).is_some_and(|(exe, dir)| exe.starts_with(dir));
+        if state::autostart_enabled() && installed {
             std::thread::spawn(|| state::set_autostart(true));
         }
 

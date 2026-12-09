@@ -192,8 +192,9 @@ fn clock_font(face: usize, px: i32) -> std::rc::Rc<Font> {
     })
 }
 
-/// Genel: Claude, the song and the focus timer side by side, each a colored
-/// card; or, picked from the header's clock, one big clock you can restyle.
+/// Genel: Claude, the song, open to-dos (when any) and the next calendar event
+/// side by side, each a colored card; or, picked from the header's clock, one
+/// big clock you can restyle.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32, media: &Option<Media>, cover: Option<&Cover>, accent: u32) {
     if home_clock() {
@@ -202,8 +203,15 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     let si = |v: i32| v * dpi as i32 / 96;
     let sf = |v: f32| v * dpi as f32 / 96.0;
     let gap = si(8);
-    let side = (a.w() as f32 * 0.25) as i32;
-    let mid = a.w() - side * 2 - gap * 2;
+    let ts = crate::todo::all();
+    let open: Vec<_> = ts.iter().filter(|t| !t.done).collect();
+    let has_todo = !open.is_empty();
+    let n = if has_todo { 4 } else { 3 };
+    let avail = a.w() - gap * (n - 1);
+    let total = 1.0 + 1.3 + if has_todo { 1.25 } else { 0.0 } + 1.25;
+    let cw_claude = (avail as f32 * 1.0 / total) as i32;
+    let cw_music = (avail as f32 * 1.3 / total) as i32;
+    let cw_todo = if has_todo { (avail as f32 * 1.25 / total) as i32 } else { 0 };
     let h = a.h();
     let r = sf(18.0);
     let pad = si(12);
@@ -211,74 +219,104 @@ pub(super) fn home(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
     // on glass the cards are tinted glass: their glows are fainter too
     let glass = c.glass.is_some();
     let gk = if glass { 0.45 } else { 1.0 };
+    let mut x = a.l;
+
     // ---- Claude: burnt orange
-    let x = a.l;
-    c.surface_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0xD9772F, 0x5A250C, ae);
-    c.radial((x + side / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xFFC27A, 0.30 * gk * ae);
-    c.text(x + pad, a.t + si(10), side - pad * 2, si(14), "CLAUDE", &f.caps_bold, WHITE, ae * 0.8, Align::Left);
+    c.surface_grad(x as f32, a.t as f32, cw_claude as f32, h as f32, r, 0xD9772F, 0x5A250C, ae);
+    c.radial((x + cw_claude / 3) as f32, (a.t + si(10)) as f32, cw_claude as f32 * 0.9, 0xFFC27A, 0.30 * gk * ae);
+    c.text(x + pad, a.t + si(10), cw_claude - pad * 2, si(14), "CLAUDE", &f.caps_bold, WHITE, ae * 0.8, Align::Left);
     let jobs = claude::jobs_today();
-    c.text(x + pad, a.t + h - si(62), side - pad * 2, si(40), &jobs.to_string(), &f.mid, WHITE, ae, Align::Left);
-    c.text(x + pad, a.t + h - si(26), side - pad * 2, si(16), "bugünkü iş", &f.small, WHITE, ae * 0.75, Align::Left);
-    hit(hits, x, a.t, side, h, Hit::Tab(Tab::Claude));
+    c.text(x + pad, a.t + h - si(62), cw_claude - pad * 2, si(40), &jobs.to_string(), &f.mid, WHITE, ae, Align::Left);
+    c.text(x + pad, a.t + h - si(26), cw_claude - pad * 2, si(16), "bugünkü iş", &f.small, WHITE, ae * 0.75, Align::Left);
+    hit(hits, x, a.t, cw_claude, h, Hit::Tab(Tab::Claude));
+    x += cw_claude + gap;
 
     // ---- the song: its art fills the card
-    let x = a.l + side + gap;
     match cover {
         Some(cv) if glass => {
             // a slab of glass with the art sunk into it, fading out at the rim
-            c.surface(x as f32, a.t as f32, mid as f32, h as f32, r, WHITE, ae);
-            c.image_cover_soft(cv, x as f32, a.t as f32, mid as f32, h as f32, r, 0.8 * ae, sf(26.0));
+            c.surface(x as f32, a.t as f32, cw_music as f32, h as f32, r, WHITE, ae);
+            c.image_cover_soft(cv, x as f32, a.t as f32, cw_music as f32, h as f32, r, 0.8 * ae, sf(26.0));
         }
-        Some(cv) => c.image_cover(cv, x as f32, a.t as f32, mid as f32, h as f32, r, ae),
-        None => c.surface_grad(x as f32, a.t as f32, mid as f32, h as f32, r, lerp_color(accent, WHITE, 0.1), lerp_color(accent, BLACK, 0.6), ae),
+        Some(cv) => c.image_cover(cv, x as f32, a.t as f32, cw_music as f32, h as f32, r, ae),
+        None => c.surface_grad(x as f32, a.t as f32, cw_music as f32, h as f32, r, lerp_color(accent, WHITE, 0.1), lerp_color(accent, BLACK, 0.6), ae),
     }
     // darker toward the bottom so the title reads
     let shade = (h as f32 * 0.6) as i32;
     if cover.is_some() {
-        c.fade_v((x + si(2)) as f32, (a.t + h - shade) as f32, (mid - si(4)) as f32, (shade - si(14)) as f32, BLACK, 0.0, if glass { 0.4 } else { 0.5 } * ae);
+        c.fade_v((x + si(2)) as f32, (a.t + h - shade) as f32, (cw_music - si(4)) as f32, (shade - si(14)) as f32, BLACK, 0.0, if glass { 0.4 } else { 0.5 } * ae);
     }
     match media {
         Some(m) => {
             let bw = si(34);
-            let tw = mid - pad * 3 - bw;
+            let tw = cw_music - pad * 3 - bw;
             scroll_text(c, x + pad, a.t + h - si(54), tw, si(30), &m.title, &f.hero, WHITE, ae, dpi);
             scroll_text(c, x + pad, a.t + h - si(26), tw, si(16), &m.artist, &f.small, WHITE, ae * 0.8, dpi);
             let g = if m.playing { ICON_PAUSE } else { ICON_PLAY };
-            round_button(c, f, hits, x + mid - pad - bw / 2, a.t + h - pad - bw / 2, bw, g, true, Hit::Media(Cmd::Toggle), ae);
+            round_button(c, f, hits, x + cw_music - pad - bw / 2, a.t + h - pad - bw / 2, bw, g, true, Hit::Media(Cmd::Toggle), ae);
         }
         None => {
-            c.text(x + pad, a.t + h - si(54), mid - pad * 2, si(30), "Sessiz", &f.hero, WHITE, ae * 0.9, Align::Left);
-            c.text(x + pad, a.t + h - si(26), mid - pad * 2, si(16), "Şu an bir şey çalmıyor", &f.small, WHITE, ae * 0.7, Align::Left);
+            c.text(x + pad, a.t + h - si(54), cw_music - pad * 2, si(30), "Sessiz", &f.hero, WHITE, ae * 0.9, Align::Left);
+            c.text(x + pad, a.t + h - si(26), cw_music - pad * 2, si(16), "Şu an bir şey çalmıyor", &f.small, WHITE, ae * 0.7, Align::Left);
         }
     }
-    hit(hits, x, a.t, mid, h, Hit::Tab(Tab::Music));
+    hit(hits, x, a.t, cw_music, h, Hit::Tab(Tab::Music));
+    x += cw_music + gap;
 
-    // ---- focus: indigo
-    let x = a.l + side + gap + mid + gap;
-    let tm = extras::TIMER.lock().unwrap();
-    let (active, running, rem) = (tm.active(), tm.running(), tm.remaining());
-    drop(tm);
-    let fm = UI.with(|u| u.borrow().focus_min);
-    c.surface_grad(x as f32, a.t as f32, side as f32, h as f32, r, 0x5B45D6, 0x1B1546, ae);
-    c.radial((x + side * 2 / 3) as f32, (a.t + si(10)) as f32, side as f32 * 0.9, 0xA996FF, 0.25 * gk * ae);
-    c.text(x + pad, a.t + si(10), side - pad * 2, si(14), &upper("Odak"), &f.caps_bold, WHITE, ae * 0.8, Align::Left);
-    let big = if active { fmt_dur(rem + Duration::from_millis(999)) } else { format!("{fm}:00") };
-    c.text(x + pad, a.t + h - si(62), side - pad, si(40), &big, &f.mid, WHITE, ae, Align::Left);
-    let sub = if running {
-        "Odakta"
-    } else if active {
-        "Durdu"
-    } else {
-        "Hazır"
-    };
-    c.text(x + pad, a.t + h - si(26), side - pad * 2, si(16), sub, &f.small, WHITE, ae * 0.75, Align::Left);
-    let bw = si(26);
-    let (g, k) = if active { (if running { ICON_PAUSE } else { ICON_PLAY }, Hit::TimerToggle) } else { (ICON_PLAY, Hit::TimerStart(fm)) };
-    let (bx, by) = (x + side - pad - bw, a.t + h - pad - bw);
-    c.solid(bx as f32, by as f32, bw as f32, bw as f32, bw as f32 / 2.0, 0x8B78FF, ae);
-    c.text(bx, by, bw, bw, g, &f.small_icon, WHITE, ae, Align::Center);
-    hit(hits, bx, by, bw, bw, k);
-    hit(hits, x, a.t, side, h, Hit::Tab(Tab::Timer));
+    let (today, now) = extras::today();
+
+    // ---- to-do: emerald (only when there are open items)
+    if has_todo {
+        let w = cw_todo;
+        c.surface_grad(x as f32, a.t as f32, w as f32, h as f32, r, 0x2FA88A, 0x0C3A2E, ae);
+        c.radial((x + w / 3) as f32, (a.t + si(10)) as f32, w as f32 * 0.9, 0x7FF0C8, 0.25 * gk * ae);
+        c.text(x + pad, a.t + si(10), w - pad * 2, si(14), &upper("Yapılacak"), &f.caps_bold, WHITE, ae * 0.8, Align::Left);
+        c.text(x + pad, a.t + h - si(62), w - pad * 2, si(40), &open.len().to_string(), &f.mid, WHITE, ae, Align::Left);
+        let ord = crate::todo::sorted(&ts);
+        if let Some(t) = ord.iter().map(|&i| &ts[i]).find(|t| !t.done) {
+            let (lbl, col) = todo_due(t, today, now);
+            if !lbl.is_empty() {
+                c.text(x + pad, a.t + si(10), w - pad * 2, si(14), &upper(&lbl), &f.caps, col, ae * 0.9, Align::Right);
+            }
+            scroll_text(c, x + pad, a.t + h - si(26), w - pad * 2, si(16), &t.text, &f.small, WHITE, ae * 0.8, dpi);
+        }
+        hit(hits, x, a.t, w, h, Hit::Tab(Tab::Todo));
+        x += w + gap;
+    }
+
+    // ---- calendar: cobalt blue
+    let w = a.r - x;
+    c.surface_grad(x as f32, a.t as f32, w as f32, h as f32, r, 0x3A7BD5, 0x0E2246, ae);
+    c.radial((x + w * 2 / 3) as f32, (a.t + si(10)) as f32, w as f32 * 0.9, 0x8AB4F8, 0.25 * gk * ae);
+    c.text(x + pad, a.t + si(10), w - pad * 2, si(14), &upper("Takvim"), &f.caps_bold, WHITE, ae * 0.8, Align::Left);
+    let ev = extras::next_event();
+    match &ev {
+        Some(e) => {
+            let day_lbl = if e.day == today {
+                "Bugün".to_string()
+            } else if e.day == today + 1 {
+                "Yarın".to_string()
+            } else {
+                format!("{} {}", crate::i18n::day_full(((extras::weekday(e.day) + 1) % 7) as usize), extras::civil_from_days(e.day).2)
+            };
+            c.text(x + pad, a.t + si(10), w - pad * 2, si(14), &upper(&day_lbl), &f.caps, WHITE, ae * 0.7, Align::Right);
+            match e.min {
+                Some(m) => c.text(x + pad, a.t + h - si(62), w - pad * 2, si(40), &format!("{:02}:{:02}", m / 60, m % 60), &f.mid, WHITE, ae, Align::Left),
+                None => c.text(x + pad, a.t + h - si(54), w - pad * 2, si(30), "Tüm gün", &f.hero, WHITE, ae, Align::Left),
+            }
+            scroll_text(c, x + pad, a.t + h - si(26), w - pad * 2, si(16), &e.title, &f.small, WHITE, ae * 0.8, dpi);
+        }
+        None => {
+            let (big, sub) = if extras::has_calendar() {
+                ("Boş", "Yaklaşan etkinlik yok")
+            } else {
+                ("Bağlı değil", "Ayarlar › Takvim")
+            };
+            c.text(x + pad, a.t + h - si(54), w - pad * 2, si(30), big, &f.hero, WHITE, ae * 0.9, Align::Left);
+            c.text(x + pad, a.t + h - si(26), w - pad * 2, si(16), sub, &f.small, WHITE, ae * 0.7, Align::Left);
+        }
+    }
+    hit(hits, x, a.t, w, h, Hit::Tab(Tab::Calendar));
 }
 
 /// The big clock, and its editor: five typefaces, a size, ten colors.
