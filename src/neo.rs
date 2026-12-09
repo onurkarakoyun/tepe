@@ -36,18 +36,19 @@ fn hit(hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, w: i32, h: i32, k: Hit) {
 /// A rounded button; `primary` is the white one.
 #[allow(clippy::too_many_arguments)]
 fn button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, w: i32, h: i32, label: &str, primary: bool, k: Hit, ae: f32) {
+    let p = super::motion::swell(super::motion::key(label, ((x as u64) << 20) ^ y as u64), x as f32, y as f32, w as f32, h as f32);
+    let (bx, by, bw, bh) = super::motion::swollen(x as f32, y as f32, w as f32, h as f32, p);
+    let (ix, iy, iw, ih) = (bx.round() as i32, by.round() as i32, bw.round() as i32, bh.round() as i32);
     if primary {
-        c.solid(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, ae);
-        c.text(x, y, w, h, label, &f.title, 0x101010, ae, Align::Center);
+        c.solid(bx, by, bw, bh, bh / 2.0, WHITE, ae);
+        c.text(ix, iy, iw, ih, label, &f.title, 0x101010, ae, Align::Center);
     } else {
-        c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, WHITE, 0.11 * ae);
-        c.text(x, y, w, h, label, &f.title, WHITE, ae * 0.92, Align::Center);
+        c.surface(bx, by, bw, bh, bh / 2.0, WHITE, 0.11 * ae);
+        c.text(ix, iy, iw, ih, label, &f.title, WHITE, ae * 0.92, Align::Center);
     }
     hit(hits, x, y, w, h, k);
 }
 
-/// A round play / pause button centered on (cx, cy).
-#[allow(clippy::too_many_arguments)]
 /// A segment of a small switch: solid white when on, glass (or faint) off.
 fn pill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, ae: f32) {
     if on {
@@ -57,15 +58,19 @@ fn pill(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, ae: f32) {
     }
 }
 
+/// A round play / pause button centered on (cx, cy).
+#[allow(clippy::too_many_arguments)]
 fn round_button(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, cx: i32, cy: i32, d: i32, glyph: &str, primary: bool, k: Hit, ae: f32) {
     let (x, y) = (cx - d / 2, cy - d / 2);
+    let p = super::motion::swell(super::motion::key(glyph, ((cx as u64) << 20) ^ cy as u64), x as f32, y as f32, d as f32, d as f32);
+    let (bx, by, bw, bh) = super::motion::swollen(x as f32, y as f32, d as f32, d as f32, p);
     let (bg, ba, fg) = if primary { (WHITE, 1.0, 0x101010) } else { (WHITE, 0.14, WHITE) };
     if primary {
-        c.solid(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
+        c.solid(bx, by, bw, bh, bh / 2.0, bg, ba * ae);
     } else {
-        c.surface(x as f32, y as f32, d as f32, d as f32, d as f32 / 2.0, bg, ba * ae);
+        c.surface(bx, by, bw, bh, bh / 2.0, bg, ba * ae);
     }
-    c.text(x, y, d, d, glyph, &f.small_icon, fg, ae, Align::Center);
+    c.text(bx.round() as i32, by.round() as i32, bw.round() as i32, bh.round() as i32, glyph, &f.small_icon, fg, ae, Align::Center);
     hit(hits, x, y, d, d, k);
 }
 
@@ -127,13 +132,38 @@ pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
         c.text(x, hy - si(1), sh, sh, "\u{E710}", &f.small_icon, 0x101010, ae, Align::Center);
         hit(hits, x, hy - si(1), sh, sh, Hit::CalAdd);
         x -= si(6);
-        for (lbl, on, k) in [("Ay", month, Hit::CalView(true)), ("Gün", !month, Hit::CalView(false))] {
+        let opts = [("Ay", month, Hit::CalView(true)), ("Gün", !month, Hit::CalView(false))];
+        let mut items = Vec::with_capacity(2);
+        let mut rects = Vec::with_capacity(2);
+        let mut sel_ix = None;
+        for (idx, (lbl, on, k)) in opts.into_iter().enumerate() {
             let w = c.measure(lbl, &f.label) + si(18);
             x -= w;
-            pill(c, x, hy - si(1), w, sh, on, ae);
-            c.text(x, hy - si(1), w, sh, lbl, &f.label, if on { 0x101010 } else { WHITE }, ae, Align::Center);
-            hit(hits, x, hy - si(1), w, sh, k);
+            if on {
+                sel_ix = Some(idx);
+            }
+            rects.push((x as f32, (hy - si(1)) as f32, w as f32, sh as f32));
+            items.push((lbl, on, k, x, w));
             x -= si(4);
+        }
+        let sel = super::motion::select("cal-view", &rects, sel_ix, None);
+        if let Some(s) = &sel {
+            super::motion::sel_under(c, s, true, WHITE, 0.92, ae);
+        }
+        for (idx, (lbl, on, k, ix, w)) in items.into_iter().enumerate() {
+            let (rx, ry, rw, rh) = rects[idx];
+            if sel.is_none() || !on {
+                pill(c, ix, hy - si(1), w, sh, sel.is_none() && on, ae);
+            }
+            let fg = match &sel {
+                Some(s) => lerp_color(WHITE, 0x101010, s.cover(rx, ry, rw, rh)),
+                None => if on { 0x101010 } else { WHITE },
+            };
+            c.text(ix, hy - si(1), w, sh, lbl, &f.label, fg, ae, Align::Center);
+            hit(hits, ix, hy - si(1), w, sh, k);
+        }
+        if let Some(s) = &sel {
+            super::motion::sel_over(c, s, sf(1.0), ae);
         }
     }
 }
@@ -349,18 +379,35 @@ fn big_clock(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a
     // ---- row 1: the typefaces, then the size
     let y1 = a.b - si(58);
     let (cw, ch) = (si(40), si(26));
-    let mut x = a.l;
     let cur = clock_font_ix();
+    let font_rects: Vec<(f32, f32, f32, f32)> = (0..CLOCK_FACES.len())
+        .map(|k| ((a.l + k as i32 * (cw + si(6))) as f32, y1 as f32, cw as f32, ch as f32))
+        .collect();
+    let font_sel = super::motion::select("clock-font", &font_rects, Some(cur), Some(sf(8.0)));
+    if let Some(s) = &font_sel {
+        super::motion::sel_under(c, s, false, WHITE, 0.95, ae);
+    }
+    let mut x = a.l;
     for k in 0..CLOCK_FACES.len() {
         let on = k == cur;
-        if on {
-            c.fill_rrect(x as f32, y1 as f32, cw as f32, ch as f32, sf(8.0), WHITE, 0.95 * ae);
-        } else {
-            c.surface(x as f32, y1 as f32, cw as f32, ch as f32, sf(8.0), WHITE, 0.10 * ae);
+        let (rx, ry, rw, rh) = font_rects[k];
+        if font_sel.is_none() || !on {
+            if font_sel.is_none() && on {
+                c.fill_rrect(rx, ry, rw, rh, sf(8.0), WHITE, 0.95 * ae);
+            } else {
+                c.surface(rx, ry, rw, rh, sf(8.0), WHITE, 0.10 * ae);
+            }
         }
-        c.text(x, y1, cw, ch, "12", &clock_font(k, si(15)), if on { 0x101010 } else { WHITE }, ae, Align::Center);
+        let fg = match &font_sel {
+            Some(s) => lerp_color(WHITE, 0x101010, s.cover(rx, ry, rw, rh)),
+            None => if on { 0x101010 } else { WHITE },
+        };
+        c.text(x, y1, cw, ch, "12", &clock_font(k, si(15)), fg, ae, Align::Center);
         hit(hits, x, y1, cw, ch, Hit::ClockFont(k as u8));
         x += cw + si(6);
+    }
+    if let Some(s) = &font_sel {
+        super::motion::sel_over(c, s, sf(1.0), ae);
     }
     let sx = x + si(16);
     let sw = a.r - sx;
@@ -370,8 +417,8 @@ fn big_clock(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a
     let y2 = a.b - si(24);
     let d = si(18);
     let mut x = a.l + si(4);
+    let mut col_rects = Vec::with_capacity(CLOCK_COLORS.len() + 1);
     for k in 0..=CLOCK_COLORS.len() {
-        let on = k == ci;
         let (cx, cy) = (x as f32 + d as f32 / 2.0, y2 as f32 + d as f32 / 2.0);
         if k < CLOCK_COLORS.len() {
             c.fill_rrect(x as f32, y2 as f32, d as f32, d as f32, d as f32 / 2.0, CLOCK_COLORS[k], ae);
@@ -382,11 +429,18 @@ fn big_clock(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a
                 c.arc(cx, cy, d as f32 * 0.32, d as f32 * 0.36, j as f32 / 6.0, (j + 1) as f32 / 6.0, *hcol, ae);
             }
         }
-        if on {
-            c.arc(cx, cy, d as f32 / 2.0 + sf(3.0), sf(1.5), 0.0, 1.0, WHITE, ae);
-        }
+        col_rects.push((x as f32, y2 as f32, d as f32, d as f32));
         hit(hits, x - si(2), y2 - si(2), d + si(4), d + si(4), Hit::ClockColor(k as u8));
         x += d + si(9);
+    }
+    let col_sel = super::motion::select("clock-color", &col_rects, Some(ci), None);
+    if let Some(s) = &col_sel {
+        c.arc(s.x + s.w / 2.0, s.y + s.h / 2.0, d as f32 / 2.0 + sf(3.0), sf(1.5), 0.0, 1.0, WHITE, ae);
+        if s.pc > 0.02 {
+            super::motion::sel_over(c, s, sf(1.0), ae);
+        }
+    } else if let Some(&(rx, ry, rw, rh)) = col_rects.get(ci) {
+        c.arc(rx + rw / 2.0, ry + rh / 2.0, d as f32 / 2.0 + sf(3.0), sf(1.5), 0.0, 1.0, WHITE, ae);
     }
     let mut bx = a.r;
     for (lbl, primary, k) in [("Bitti", true, Hit::ClockEdit(false)), ("Uygulamalar", false, Hit::HomeClock(false))] {
@@ -528,11 +582,18 @@ pub(super) fn todo(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: 
             let h = rh - si(4);
             let d = si(18);
             let (bx, by) = (rx, y + (h - d) / 2);
-            if t.done {
-                c.fill_rrect(bx as f32, by as f32, d as f32, d as f32, d as f32 / 2.0, WHITE, 0.92 * ae);
-                c.text(bx, by, d, d, ICON_CHECK, &f.small_icon, 0x101010, ae, Align::Center);
-            } else {
-                c.stroke_rrect(bx as f32, by as f32, d as f32, d as f32, d as f32 / 2.0, sf(1.5), WHITE, 0.6 * ae);
+            let chk = super::motion::follow(super::motion::key("todo-chk", i as u64), if t.done { 1.0 } else { 0.0 }, super::motion::PRESS_SPRING);
+            let chkc = chk.clamp(0.0, 1.0);
+            if chkc < 1.0 {
+                c.stroke_rrect(bx as f32, by as f32, d as f32, d as f32, d as f32 / 2.0, sf(1.5), WHITE, 0.6 * (1.0 - chkc) * ae);
+            }
+            if chkc > 0.01 {
+                let s = 0.6 + 0.4 * chk;
+                let sd = d as f32 * s;
+                let sx = bx as f32 + (d as f32 - sd) / 2.0;
+                let sy = by as f32 + (d as f32 - sd) / 2.0;
+                c.fill_rrect(sx, sy, sd, sd, sd / 2.0, WHITE, 0.92 * chkc * ae);
+                c.text(bx, by, d, d, ICON_CHECK, &f.small_icon, 0x101010, chkc * ae, Align::Center);
             }
             hit(hits, rx - si(4), y, d + si(10), h, Hit::TodoToggle(i));
             let (lbl, col) = todo_due(t, today, now);
@@ -689,13 +750,38 @@ pub(super) fn agenda(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
         c.text(x, a.t - si(6), sh, sh, "\u{E710}", &f.small_icon, 0x101010, ae, Align::Center);
         hit(hits, x, a.t - si(6), sh, sh, Hit::CalAdd);
         x -= si(6);
-        for (lbl, on, k) in [("Ay", false, Hit::CalView(true)), ("Gün", true, Hit::CalView(false))] {
+        let opts = [("Ay", false, Hit::CalView(true)), ("Gün", true, Hit::CalView(false))];
+        let mut items = Vec::with_capacity(2);
+        let mut rects = Vec::with_capacity(2);
+        let mut sel_ix = None;
+        for (idx, (lbl, on, k)) in opts.into_iter().enumerate() {
             let w = c.measure(lbl, &f.label) + si(20);
             x -= w;
-            pill(c, x, a.t - si(6), w, sh, on, ae);
-            c.text(x, a.t - si(6), w, sh, lbl, &f.label, if on { 0x101010 } else { WHITE }, ae, Align::Center);
-            hit(hits, x, a.t - si(6), w, sh, k);
+            if on {
+                sel_ix = Some(idx);
+            }
+            rects.push((x as f32, (a.t - si(6)) as f32, w as f32, sh as f32));
+            items.push((lbl, on, k, x, w));
             x -= si(4);
+        }
+        let sel = super::motion::select("cal-view", &rects, sel_ix, None);
+        if let Some(s) = &sel {
+            super::motion::sel_under(c, s, true, WHITE, 0.92, ae);
+        }
+        for (idx, (lbl, on, k, ix, w)) in items.into_iter().enumerate() {
+            let (rx, ry, rw, rh) = rects[idx];
+            if sel.is_none() || !on {
+                pill(c, ix, a.t - si(6), w, sh, sel.is_none() && on, ae);
+            }
+            let fg = match &sel {
+                Some(s) => lerp_color(WHITE, 0x101010, s.cover(rx, ry, rw, rh)),
+                None => if on { 0x101010 } else { WHITE },
+            };
+            c.text(ix, a.t - si(6), w, sh, lbl, &f.label, fg, ae, Align::Center);
+            hit(hits, ix, a.t - si(6), w, sh, k);
+        }
+        if let Some(s) = &sel {
+            super::motion::sel_over(c, s, sf(1.0), ae);
         }
     }
 
@@ -1002,24 +1088,31 @@ pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
         let sw = if on.is_some() { si(30) } else { 0 };
         let w = if lw == 0 { h } else { si(10) + gw + lw + sw + si(10) };
         let x = right - w;
+        let key_tag = if label.is_empty() { glyph } else { label };
+        let p = super::motion::swell(super::motion::key(key_tag, ((x as u64) << 20) ^ y as u64), x as f32, y as f32, w as f32, h as f32);
+        let (bx, by, bw, bh) = super::motion::swollen(x as f32, y as f32, w as f32, h as f32, p);
+        let (ix, iy, iw, ih) = (bx.round() as i32, by.round() as i32, bw.round() as i32, bh.round() as i32);
         let (bg, ba, fg) = if primary { (PICK, 1.0, WHITE) } else { (WHITE, 0.10, WHITE) };
         if primary {
-            c.fill_rrect(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, bg, ba * ae);
+            c.fill_rrect(bx, by, bw, bh, bh / 2.0, bg, ba * ae);
         } else {
-            c.surface(x as f32, y as f32, w as f32, h as f32, h as f32 / 2.0, bg, ba * ae);
+            c.surface(bx, by, bw, bh, bh / 2.0, bg, ba * ae);
         }
         if lw == 0 {
-            c.text(x, y, w, h, glyph, &f.small_icon, fg, ae * 0.85, Align::Center);
+            c.text(ix, iy, iw, ih, glyph, &f.small_icon, fg, ae * 0.85, Align::Center);
         } else {
-            let mut tx = x + si(10);
+            let mut tx = ix + si(10);
             if gw > 0 {
-                c.text(tx, y, gw, h, glyph, &f.small_icon, fg, ae * 0.85, Align::Left);
+                c.text(tx, iy, gw, ih, glyph, &f.small_icon, fg, ae * 0.85, Align::Left);
                 tx += gw;
             }
-            c.text(tx, y, w, h, label, &f.label, fg, ae * 0.9, Align::Left);
+            c.text(tx, iy, iw, ih, label, &f.label, fg, ae * 0.9, Align::Left);
         }
         if let Some(on) = on {
-            switch(c, x + w - si(8) - si(22), y + si(5), si(22), si(12), on, ae);
+            switch(c, super::motion::key("shelf-auto", 0), x + w - si(8) - si(22), y + si(5), si(22), si(12), on, sf(1.0), ae);
+        }
+        if !primary && p > 0.6 {
+            c.lens(bx, by, bw, bh, bh / 2.0, 0.0, 2.0 * sf(1.0) * (p - 0.6).min(0.5) * 2.0, ae * 0.6);
         }
         hit(hits, x, y, w, h, k);
         x - si(6)
@@ -1064,9 +1157,12 @@ pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     let tx = a.l + si(18) + lw + si(4);
     let tl = if all_on { "Hiçbiri" } else { "Tümünü seç" };
     let tw0 = c.measure(tl, &f.label) + si(16);
-    c.surface(tx as f32, (a.t - si(6)) as f32, tw0 as f32, si(22) as f32, sf(11.0), WHITE, 0.06 * ae);
-    c.text(tx, a.t - si(6), tw0, si(22), tl, &f.label, WHITE, ae * 0.7, Align::Center);
-    hit(hits, tx, a.t - si(6), tw0, si(22), Hit::ShelfSelAll);
+    let ty0 = a.t - si(6);
+    let tp = super::motion::swell(super::motion::key(tl, ((tx as u64) << 20) ^ ty0 as u64), tx as f32, ty0 as f32, tw0 as f32, si(22) as f32);
+    let (bx, by, bw, bh) = super::motion::swollen(tx as f32, ty0 as f32, tw0 as f32, si(22) as f32, tp);
+    c.surface(bx, by, bw, bh, bh / 2.0, WHITE, 0.06 * ae);
+    c.text(bx.round() as i32, by.round() as i32, bw.round() as i32, bh.round() as i32, tl, &f.label, WHITE, ae * 0.7, Align::Center);
+    hit(hits, tx, ty0, tw0, si(22), Hit::ShelfSelAll);
 
     // one row of cards, like a shelf; the wheel slides it
     let top = a.t + si(24);
@@ -1141,12 +1237,9 @@ pub(super) fn shelf(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
 }
 
 /// An on/off switch, iOS style, at (x, y).
-fn switch(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, ae: f32) {
-    let (xf, yf, wf, hf) = (x as f32, y as f32, w as f32, h as f32);
-    c.fill_rrect(xf, yf, wf, hf, hf / 2.0, WHITE, if on { 0.95 } else { 0.16 } * ae);
-    let k = hf - 4.0;
-    let kx = if on { xf + wf - k - 2.0 } else { xf + 2.0 };
-    c.fill_rrect(kx, yf + 2.0, k, k, k / 2.0, if on { 0x101010 } else { WHITE }, ae);
+#[allow(clippy::too_many_arguments)]
+fn switch(c: &mut Canvas, key: u64, x: i32, y: i32, w: i32, h: i32, on: bool, unit: f32, ae: f32) {
+    super::motion::switch(c, key, x as f32, y as f32, w as f32, h as f32, on, unit, ae);
 }
 
 /// Modlar: the profiles on the left, the picked one's length and switches on the right.
@@ -1159,17 +1252,29 @@ pub(super) fn modes(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
     // ---- the list
     let lw = si(140);
     let rh = a.h() / 4;
+    let rects: Vec<(f32, f32, f32, f32)> = (0..4)
+        .map(|i| (a.l as f32, (a.t + i as i32 * rh) as f32, lw as f32, (rh - si(4)) as f32))
+        .collect();
+    let m_sel = super::motion::select("modes-list", &rects, Some(sel), Some(sf(10.0)));
+    if let Some(s) = &m_sel {
+        super::motion::sel_under(c, s, false, WHITE, 0.10, ae);
+    }
     for i in 0..4 {
         let y = a.t + i as i32 * rh;
-        if i == sel {
-            c.surface(a.l as f32, y as f32, lw as f32, (rh - si(4)) as f32, sf(10.0), WHITE, 0.10 * ae);
+        let (rx, ry, rw, rbh) = rects[i];
+        if m_sel.is_none() && i == sel {
+            c.surface(rx, ry, rw, rbh, sf(10.0), WHITE, 0.10 * ae);
         }
-        c.text(a.l + si(8), y, si(22), rh - si(4), md::GLYPHS[i], &f.small_icon, WHITE, ae * if i == sel { 1.0 } else { 0.6 }, Align::Center);
-        c.text(a.l + si(36), y, lw - si(60), rh - si(4), md::NAMES[i], &f.title, WHITE, ae * if i == sel { 1.0 } else { 0.7 }, Align::Left);
+        let k = m_sel.as_ref().map_or(if i == sel { 1.0 } else { 0.0 }, |s| s.cover(rx, ry, rw, rbh));
+        c.text(a.l + si(8), y, si(22), rh - si(4), md::GLYPHS[i], &f.small_icon, WHITE, ae * lerp(0.6, 1.0, k), Align::Center);
+        c.text(a.l + si(36), y, lw - si(60), rh - si(4), md::NAMES[i], &f.title, WHITE, ae * lerp(0.7, 1.0, k), Align::Left);
         if running == Some(i) {
             c.fill_rrect((a.l + lw - si(16)) as f32, (y + (rh - si(4)) / 2 - si(3)) as f32, sf(6.0), sf(6.0), sf(3.0), 0x56D364, ae);
         }
         hit(hits, a.l, y, lw, rh - si(4), Hit::ModeSel(i));
+    }
+    if let Some(s) = &m_sel {
+        super::motion::sel_over(c, s, sf(1.0), ae);
     }
     // ---- the picked profile
     let rx = a.l + lw + si(22);
@@ -1195,7 +1300,33 @@ pub(super) fn modes(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi:
         c.text(rx, y, si(18), srh, glyph, font, WHITE, ae * 0.7, Align::Center);
         c.text(rx + si(28), y, rw - si(80), srh, name, &f.body, WHITE, ae * 0.92, Align::Left);
         let (sw, sh) = (si(38), si(22));
-        switch(c, a.r - sw, y + (srh - sh) / 2, sw, sh, flags & bit != 0, ae);
+        switch(c, super::motion::key("mode-sw", j as u64), a.r - sw, y + (srh - sh) / 2, sw, sh, flags & bit != 0, sf(1.0), ae);
         hit(hits, rx, y, rw, srh, Hit::ModeSwitch(*bit));
     }
+}
+
+/// Claude is waiting for a permission: what it wants to do, and the answer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn permit(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi: u32, a: Area, ae: f32, project: &str, tool: &str, text: &str) {
+    let si = |v: i32| v * dpi as i32 / 96;
+    let sf = |v: f32| v * dpi as f32 / 96.0;
+    let pad = si(14);
+    // a burnt-orange card, like Claude's on Genel
+    c.surface_grad(a.l as f32, a.t as f32, a.w() as f32, a.h() as f32, sf(18.0), 0xD9772F, 0x5A250C, ae);
+    let head = if project.is_empty() { "Claude izin istiyor".to_string() } else { format!("Claude izin istiyor · {project}") };
+    c.text(a.l + pad, a.t + si(10), a.w() - pad * 2, si(16), &upper(&head), &f.caps_bold, WHITE, ae * 0.85, Align::Left);
+    c.text(a.l + pad, a.t + si(30), a.w() - pad * 2, si(30), tool, &f.hero, WHITE, ae, Align::Left);
+    let bh = si(32);
+    let by = a.b - pad - bh;
+    let tw = a.w() - pad * 2;
+    c.text_wrap(a.l + pad, a.t + si(64), tw, (by - si(8) - (a.t + si(64))).max(si(18)), 0, text, &f.sub, WHITE, ae * 0.85, si(4));
+    // İzin ver on the right, Reddet beside it
+    let mut x = a.r - pad;
+    for (lbl, primary, allow) in [("İzin ver", true, true), ("Reddet", false, false)] {
+        let w = c.measure(lbl, &f.title) + si(34);
+        x -= w;
+        button(c, f, hits, x, by, w, bh, lbl, primary, Hit::Permit(allow), ae);
+        x -= si(8);
+    }
+    c.text(a.l + pad, by, si(260), bh, "Cevap vermezsen Claude kendisi sorar", &f.small, WHITE, ae * 0.6, Align::Left);
 }

@@ -210,8 +210,10 @@ pub fn spawn() {
         let Some(home) = std::env::var_os("USERPROFILE") else { return };
         let dir = PathBuf::from(home).join(".claude").join("projects");
         let mut s = Scanner { offsets: HashMap::new(), seen: HashSet::new(), entries: Vec::new() };
+        let mut poll = Poll { next: 0, denied: None };
         loop {
             if !state::paused() {
+                poll.step();
                 let cutoff = SystemTime::now() - Duration::from_secs(KEEP as u64);
                 s.walk(&dir, cutoff);
                 let mut u = s.summary();
@@ -251,15 +253,108 @@ pub fn limits_read_path() -> Option<PathBuf> {
     Some(best.map_or(real, |(_, p)| p))
 }
 
-/// Puts Claude's own limits (when it has reported them lately) over the
-/// estimates.
+/// A limit as Claude reports it: percent used (0..100) and reset time (unix seconds).
+type Limit = Option<(f64, i64)>;
+
+/// Last good answer of the OAuth usage endpoint: (5-hour, weekly, fetch time).
+static OAUTH: Mutex<Option<(Limit, Limit, i64)>> = Mutex::new(None);
+
+/// How long an OAuth answer stays valid.
+const OAUTH_FRESH: i64 = 15 * 60;
+
+fn credentials_path() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".claude").join(".credentials.json"))
+}
+
+/// Claude Code's OAuth access token, unless missing or expired.
+fn oauth_token() -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(credentials_path()?).ok()?).ok()?;
+    let o = &v["claudeAiOauth"];
+    if o["expiresAt"].as_f64().is_some_and(|ms| ms <= now_unix() as f64 * 1000.0) {
+        return None;
+    }
+    o["accessToken"].as_str().filter(|t| !t.is_empty()).map(str::to_string)
+}
+
+/// ISO 8601 with fractional seconds and offset → unix seconds
+fn parse_iso(s: &str) -> Option<i64> {
+    let t = parse_ts(s)?;
+    let tz = s.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let off = match tz.as_bytes().first() {
+        Some(&(b'+' | b'-')) => {
+            let n = |a: usize, b: usize| tz.get(a..b)?.parse::<i64>().ok();
+            let o = n(1, 3)? * 3600 + n(4, 6)? * 60;
+            if tz.starts_with('-') { -o } else { o }
+        }
+        _ => 0,
+    };
+    Some(t - off)
+}
+
+/// Asks Anthropic for the exact limits. Err carries the HTTP status (0 = no answer).
+fn fetch_oauth_limits() -> Result<(Limit, Limit), u32> {
+    let token = oauth_token().ok_or(401u32)?;
+    let headers = format!(
+        "Authorization: Bearer {token}\r\nanthropic-beta: oauth-2025-04-20\r\nUser-Agent: tepe\r\nAccept: application/json"
+    );
+    let (status, body) = crate::http::request("GET", "api.anthropic.com", "/api/oauth/usage", &headers, &[]).map_err(|_| 0u32)?;
+    if status != 200 {
+        return Err(status);
+    }
+    let v: Value = serde_json::from_str(&body).map_err(|_| 0u32)?;
+    let part = |k: &str| -> Limit {
+        let p = v[k]["utilization"].as_f64()?;
+        Some((p, parse_iso(v[k]["resets_at"].as_str()?)?))
+    };
+    Ok((part("five_hour"), part("seven_day")))
+}
+
+/// Polls the endpoint from the usage thread.
+struct Poll {
+    next: i64,
+    /// credentials mtime when the server last refused the token
+    denied: Option<SystemTime>,
+}
+
+impl Poll {
+    fn step(&mut self) {
+        let now = now_unix();
+        if now < self.next {
+            return;
+        }
+        let mtime = credentials_path().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        if self.denied.is_some() && self.denied == mtime {
+            return;
+        }
+        self.denied = None;
+        if oauth_token().is_none() {
+            return;
+        }
+        match fetch_oauth_limits() {
+            Ok((f, w)) => {
+                *OAUTH.lock().unwrap() = Some((f, w, now));
+                self.next = now + 180;
+            }
+            Err(401 | 403) => self.denied = mtime,
+            Err(_) => self.next = now + 600,
+        }
+    }
+}
+
+/// Puts Claude's own limits (OAuth endpoint first, then what Claude Code
+/// reported lately) over the estimates.
 fn apply_limits(u: &mut Usage) {
-    let Some(text) = limits_read_path().and_then(|p| std::fs::read_to_string(p).ok()) else { return };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else { return };
     let now = now_unix();
-    let num = |k: &str| v[k].as_f64();
-    let int = |k: &str| v[k].as_i64().or_else(|| v[k].as_f64().map(|f| f as i64));
-    if let (Some(p), Some(r)) = (num("five"), int("five_reset")) {
+    let (of, ow) = (*OAUTH.lock().unwrap()).filter(|o| now - o.2 < OAUTH_FRESH).map_or((None, None), |o| (o.0, o.1));
+    let (mut five, mut week) = (None, None);
+    if let Some(v) = limits_read_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+        let num = |k: &str| v[k].as_f64();
+        let int = |k: &str| v[k].as_i64().or_else(|| v[k].as_f64().map(|f| f as i64));
+        five = num("five").zip(int("five_reset"));
+        week = num("week").zip(int("week_reset"));
+    }
+    let (five, week) = (of.or(five), ow.or(week));
+    if let Some((p, r)) = five {
         if r > now {
             u.window_pct = (p / 100.0).clamp(0.0, 1.0) as f32;
             u.window_start = Some(r - WINDOW);
@@ -270,7 +365,7 @@ fn apply_limits(u: &mut Usage) {
             u.window_start = None;
         }
     }
-    if let (Some(p), Some(r)) = (num("week"), int("week_reset")) {
+    if let Some((p, r)) = week {
         if r > now {
             u.week_pct = (p / 100.0).clamp(0.0, 1.0) as f32;
             u.week_reset = r;

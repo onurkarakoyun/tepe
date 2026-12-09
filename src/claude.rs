@@ -148,7 +148,7 @@ fn base(p: &str) -> &str {
     p.rsplit(['/', '\\']).find(|x| !x.is_empty()).unwrap_or(p)
 }
 
-fn tool_target(tool: &str, input: &Value) -> String {
+pub(crate) fn tool_target(tool: &str, input: &Value) -> String {
     let g = |k: &str| s(input, k);
     let t = match tool {
         "Read" | "Edit" | "Write" | "MultiEdit" => base(g("file_path")).to_string(),
@@ -479,7 +479,9 @@ pub fn refresh_hook_path() {
         None => true,
         Some(c) => c.to_lowercase().contains("tepe.exe") && !c.contains(&exe),
     };
-    if stale || (line_stale && hooks_installed()) {
+    // older versions had no hook that waits for the island's answer
+    let no_permit = !text.contains("\"permit\"");
+    if stale || ((line_stale || no_permit) && hooks_installed()) {
         let _ = install(true);
     }
 }
@@ -526,6 +528,11 @@ pub fn install(on: bool) -> Result<(), String> {
                 json!([{ "type": "command", "command": exe, "args": ["hook"], "async": true }]),
             );
             arr.push(Value::Object(group));
+            if event == "PermissionRequest" {
+                // the one that waits: the prompt can be answered from the island
+                let wait = crate::permit::WAIT_SECS + 10;
+                arr.push(json!({ "matcher": "*", "hooks": [{ "type": "command", "command": exe, "args": ["permit"], "timeout": wait }] }));
+            }
         }
     }
     hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));

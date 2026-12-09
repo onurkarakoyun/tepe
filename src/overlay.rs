@@ -36,6 +36,8 @@ use crate::{audio, extras, tools, lyrics, settings_win, sysmon, tray};
 
 #[path = "neo.rs"]
 mod neo;
+#[path = "motion.rs"]
+mod motion;
 
 pub const ICON_MOUSE: &str = "\u{E962}";
 pub const ICON_HEADSET: &str = "\u{E7F6}";
@@ -276,6 +278,8 @@ enum Hit {
     /// font, its color and its size (a slider)
     HomeClock(bool),
     ClockEdit(bool),
+    /// Claude's waiting permission prompt: allow (true) or deny
+    Permit(bool),
     ClockFont(u8),
     ClockColor(u8),
     ClockSize,
@@ -301,6 +305,7 @@ struct Ui {
     tab_lens_t: Option<Instant>,
     tab_lens_init: bool,
     tab_lens_moving: bool,
+    view_drawn: u64,
     face_on: bool,
     blink_until: Option<Instant>,
     /// a little idle animation of the eyes and when it started
@@ -395,6 +400,7 @@ impl Default for Ui {
             tab_lens_t: None,
             tab_lens_init: false,
             tab_lens_moving: false,
+            view_drawn: 0,
             face_on: false,
             blink_until: None,
             gesture: None,
@@ -1583,6 +1589,19 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 }
                 u.tab_drawn = tab;
             }
+            // a view inside the tab changed (Gün/Ay, a page of the scores…):
+            // the content slides in again, the pill stays
+            let sig = motion::view_sig(&u);
+            if u.view_drawn != sig {
+                if ae >= 1.0 && u.tab_at.is_none() {
+                    u.tab_prev = tab;
+                    u.tab_at = Some(Instant::now());
+                    unsafe {
+                        SetTimer(Some(state::overlay()), T_TABS, 15, None);
+                    }
+                }
+                u.view_drawn = sig;
+            }
             let p = u.tab_at.map_or(1.0, |t| (t.elapsed().as_secs_f32() / TAB_ANIM_SECS).min(1.0));
             (u.tab_prev, ease(p))
         });
@@ -1739,6 +1758,12 @@ fn render_island(h: HWND, e: &Env) -> bool {
         let (cal_month, todo_draft) = UI.with(|u| (u.borrow().cal_month, u.borrow().todo_draft.is_some()));
         match tab {
             Tab::Home if neo => neo::home(&mut c, &f, &mut hits, e.dpi, area, ae, &media, cover.as_deref(), accent),
+            // Claude is waiting for a permission: that comes first, on any tab
+            _ if crate::permit::first().is_some() => {
+                if let Some((_, project, tool, text, _)) = crate::permit::first() {
+                    neo::permit(&mut c, &f, &mut hits, e.dpi, area, ae, &project, &tool, &text);
+                }
+            }
             Tab::Claude if neo && !sessions.is_empty() => neo::claude(&mut c, &f, &mut hits, e.dpi, area, ae, &sessions, md_face),
             Tab::Clipboard if neo => neo::clips(&mut c, &f, &mut hits, e.dpi, area, ae),
             Tab::Tray => neo::shelf(&mut c, &f, &mut hits, e.dpi, area, ae),
@@ -1823,7 +1848,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                                 };
                                 draw_orb(&mut c, (x + si(12)) as f32, (y + (h - si(14)) / 2) as f32, sf(14.0), st, ae, &f.small);
                                 let us = crate::usage::USAGE.lock().unwrap().clone();
-                                let lim = if us.ready { format!("Claude · 5 sa %{:.0}", us.window_pct * 100.0) } else { "Claude".into() };
+                                let lim = if us.ready { format!("Claude · 5 sa {}%{:.0}", if us.exact { "" } else { "~" }, us.window_pct * 100.0) } else { "Claude".into() };
                                 mini_text(&mut c, &f, x + si(34), y, w - si(42), h, &lim, &line, ae, e.dpi);
                                 hits.push((r, Hit::Tab(Tab::Claude)));
                             }
@@ -2076,12 +2101,26 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let gap = si(8);
                 let presets = [(5u64, "5 dk"), (15, "15 dk"), (25, "25 dk"), (50, "50 dk")];
                 let pw2 = (mw - gap * 3) / 4;
-                for (i, (min, lbl)) in presets.iter().enumerate() {
+                let prects: Vec<(f32, f32, f32, f32)> = (0..presets.len()).map(|i| ((ml + i as i32 * (pw2 + gap)) as f32, py as f32, pw2 as f32, ph2 as f32)).collect();
+                let psel = presets.iter().position(|(min, _)| active && total.as_secs() == min * 60);
+                let pslide = motion::select("timer-presets", &prects, psel, None);
+                for (i, (min, _)) in presets.iter().enumerate() {
                     let x = ml + i as i32 * (pw2 + gap);
-                    let sel = active && total.as_secs() == min * 60;
-                    c.fill_rrect(x as f32, py as f32, pw2 as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, if sel { 0.22 } else { 0.09 } * ae);
-                    c.text(x, py, pw2, ph2, lbl, &f.title, WHITE, ae * if sel { 1.0 } else { 0.8 }, Align::Center);
+                    if psel != Some(i) || pslide.is_none() {
+                        c.fill_rrect(x as f32, py as f32, pw2 as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.09 * ae);
+                    }
                     hits.push((RECT { left: x, top: py, right: x + pw2, bottom: py + ph2 }, Hit::TimerStart(*min)));
+                }
+                if let Some(s) = &pslide {
+                    motion::sel_under(&mut c, s, false, WHITE, 0.22, ae);
+                }
+                for (i, (_, lbl)) in presets.iter().enumerate() {
+                    let x = ml + i as i32 * (pw2 + gap);
+                    let k = pslide.map_or(if psel == Some(i) { 1.0 } else { 0.0 }, |s| s.cover(prects[i].0, prects[i].1, prects[i].2, prects[i].3));
+                    c.text(x, py, pw2, ph2, lbl, &f.title, WHITE, ae * lerp(0.8, 1.0, k), Align::Center);
+                }
+                if let Some(s) = &pslide {
+                    motion::sel_over(&mut c, s, sf(1.0), ae);
                 }
                 // progress
                 let by2 = py + ph2 + si(16);
@@ -2092,11 +2131,15 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let cy2 = by2 + si(14);
                     let bw = si(110);
                     let lbl = if running { "Duraklat" } else { "Devam et" };
-                    c.surface(ml as f32, cy2 as f32, bw as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.14 * ae);
+                    let sw = motion::swell(motion::key("timer-btn", 0), ml as f32, cy2 as f32, bw as f32, ph2 as f32);
+                    let (sx, sy, sw2, sh) = motion::swollen(ml as f32, cy2 as f32, bw as f32, ph2 as f32, sw);
+                    c.surface(sx, sy, sw2, sh, sh / 2.0, WHITE, 0.14 * ae);
                     c.text(ml, cy2, bw, ph2, lbl, &f.title, WHITE, ae, Align::Center);
                     hits.push((RECT { left: ml, top: cy2, right: ml + bw, bottom: cy2 + ph2 }, Hit::TimerToggle));
                     let rx = ml + bw + gap;
-                    c.surface(rx as f32, cy2 as f32, bw as f32, ph2 as f32, ph2 as f32 / 2.0, WHITE, 0.07 * ae);
+                    let sw = motion::swell(motion::key("timer-btn", 1), rx as f32, cy2 as f32, bw as f32, ph2 as f32);
+                    let (sx, sy, sw2, sh) = motion::swollen(rx as f32, cy2 as f32, bw as f32, ph2 as f32, sw);
+                    c.surface(sx, sy, sw2, sh, sh / 2.0, WHITE, 0.07 * ae);
                     c.text(rx, cy2, bw, ph2, "Sıfırla", &f.title, WHITE, ae * 0.8, Align::Center);
                     hits.push((RECT { left: rx, top: cy2, right: rx + bw, bottom: cy2 + ph2 }, Hit::TimerReset));
                 }
@@ -2148,17 +2191,27 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let gy = wy + si(15);
                     let rows = ((lead + ndays + 6) / 7) as i32;
                     let chh = ((mb + si(4) - gy) / rows).min(si(22));
+                    let dia = (cw.min(chh) - si(1)) as f32;
+                    let drects: Vec<(f32, f32, f32, f32)> = (0..ndays)
+                        .map(|k| {
+                            let cell = lead + k;
+                            let (cx, cy) = (ml + (cell % 7) as i32 * cw, gy + (cell / 7) as i32 * chh);
+                            (cx as f32 + (cw as f32 - dia) / 2.0, cy as f32 + (chh as f32 - dia) / 2.0, dia, dia)
+                        })
+                        .collect();
+                    // the chosen day travels as a lens (today keeps its own fill over it)
+                    let dslide = motion::select("cal-day", &drects, Some((sel - first) as usize), Some(dia / 2.0));
+                    if let Some(s) = &dslide {
+                        motion::sel_under(&mut c, s, false, WHITE, 0.2, ae);
+                    }
                     for k in 0..ndays {
                         let cell = lead + k;
                         let (cx, cy) = (ml + (cell % 7) as i32 * cw, gy + (cell / 7) as i32 * chh);
                         let day = first + k;
-                        let dia = (cw.min(chh) - si(1)) as f32;
-                        let (ox, oy) = (cx as f32 + (cw as f32 - dia) / 2.0, cy as f32 + (chh as f32 - dia) / 2.0);
+                        let (ox, oy) = (drects[k as usize].0, drects[k as usize].1);
                         let is_today = day == today;
                         if is_today {
                             c.fill_rrect(ox, oy, dia, dia, dia / 2.0, 0xF7B08C, ae);
-                        } else if day == sel {
-                            c.fill_rrect(ox, oy, dia, dia, dia / 2.0, WHITE, 0.2 * ae);
                         }
                         let weekend = cell % 7 >= 5;
                         let (tc, ta) = if is_today { (BLACK, 1.0) } else if weekend { (WHITE, 0.55) } else { (WHITE, 0.9) };
@@ -2168,6 +2221,9 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             c.fill_rrect((cx + cw / 2) as f32 - sf(1.5), oy + dia - sf(4.5), sf(3.0), sf(3.0), sf(1.5), col, ae);
                         }
                         hits.push((RECT { left: cx, top: cy, right: cx + cw, bottom: cy + chh }, Hit::CalDay(day)));
+                    }
+                    if let Some(s) = &dslide {
+                        motion::sel_over(&mut c, s, sf(1.0), ae);
                     }
                     // ---- the chosen day's events
                     let rx = ml + gw + si(16);
@@ -2327,18 +2383,38 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         let pills = [format!("Tümü {}", ms.len()), format!("Canlı {live_n}"), format!("Favoriler {fav_n}")];
                         let ph = si(22);
                         let mut px = ml;
+                        let pws: Vec<i32> = pills.iter().map(|l| c.measure(l, &f.label) + si(22)).collect();
+                        let mut frects = Vec::new();
+                        let mut fx = ml;
+                        for pw in &pws {
+                            frects.push((fx as f32, mt as f32, *pw as f32, ph as f32));
+                            fx += pw + si(6);
+                        }
+                        let fcol = if filter == 1 && live_n > 0 { red } else { WHITE };
+                        let fslide = motion::select("fb-filter", &frects, Some(filter as usize), None);
+                        for (k, pw) in pws.iter().enumerate() {
+                            if k as u8 != filter {
+                                c.fill_rrect(px as f32, mt as f32, *pw as f32, ph as f32, ph as f32 / 2.0, WHITE, 0.07 * ae);
+                            }
+                            px += pw + si(6);
+                        }
+                        if let Some(s) = &fslide {
+                            motion::sel_under(&mut c, s, false, fcol, 0.22, ae);
+                        }
+                        px = ml;
                         for (k, lbl) in pills.iter().enumerate() {
-                            let pw = c.measure(lbl, &f.label) + si(22);
-                            let on = k as u8 == filter;
-                            let col = if k == 1 && live_n > 0 { red } else { WHITE };
-                            c.fill_rrect(px as f32, mt as f32, pw as f32, ph as f32, ph as f32 / 2.0, if on { col } else { WHITE }, if on { 0.22 } else { 0.07 } * ae);
+                            let pw = pws[k];
                             if k == 1 && live_n > 0 {
                                 c.fill_rrect((px + si(9)) as f32, (mt + ph / 2 - si(3)) as f32, sf(6.0), sf(6.0), sf(3.0), red, ae);
                             }
                             let tx0 = if k == 1 && live_n > 0 { px + si(8) } else { px };
-                            c.text(tx0, mt, pw, ph, lbl, &f.label, WHITE, ae * if on { 1.0 } else { 0.65 }, Align::Center);
+                            let cov = fslide.map_or(0.0, |s| s.cover(frects[k].0, frects[k].1, frects[k].2, frects[k].3));
+                            c.text(tx0, mt, pw, ph, lbl, &f.label, WHITE, ae * lerp(0.65, 1.0, cov), Align::Center);
                             hits.push((RECT { left: px, top: mt, right: px + pw, bottom: mt + ph }, Hit::FbFilter(k as u8)));
                             px += pw + si(6);
+                        }
+                        if let Some(s) = &fslide {
+                            motion::sel_over(&mut c, s, sf(1.0), ae);
                         }
                         let keep = |m: &crate::football::Match| match filter {
                             1 => m.phase == Phase::Live,
@@ -2578,8 +2654,10 @@ fn render_island(h: HWND, e: &Env) -> bool {
                             let i = (k - page * per_page) as i32;
                             let x = ml + (i % cols) * (tw + gap);
                             let y = mt + (i / cols) * (th + gap);
-                            let fill = if *lit { 0.16 } else { 0.07 };
-                            c.fill_rrect(x as f32, y as f32, tw as f32, th as f32, sf(12.0), WHITE, fill * ae);
+                            let fill = lerp(0.07, 0.16, motion::follow(motion::key("tool-lit", k as u64), if *lit { 1.0 } else { 0.0 }, motion::PRESS_SPRING));
+                            let sp = motion::swell(motion::key("tool-tile", k as u64), x as f32, y as f32, tw as f32, th as f32);
+                            let (bx, by, bw, bh) = motion::swollen(x as f32, y as f32, tw as f32, th as f32, sp);
+                            c.fill_rrect(bx, by, bw, bh, sf(12.0), WHITE, fill * ae);
                             let ic_col = if *lit { if *act == ToolAct::Memo { 0xFF6B6B } else { orange } } else { WHITE };
                             c.text(x + si(10), y + si(8), si(20), si(20), icon, &f.icon, ic_col, ae * 0.9, Align::Left);
                             c.text(x + si(10), y + th - si(40), tw - si(14), si(18), name, &f.title, WHITE, ae, Align::Left);
@@ -2648,12 +2726,24 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     let sub = UI.with(|u| u.borrow().wx_sub).min(1);
                     let pw = si(64);
                     let ph = si(24);
+                    let wrects: Vec<(f32, f32, f32, f32)> = (0..2).map(|k| ((mr - (2 - k) * (pw + si(4)) + si(4)) as f32, (mt + si(4)) as f32, pw as f32, ph as f32)).collect();
+                    let wslide = motion::select("wx-sub", &wrects, Some(sub as usize), None);
+                    for (k, _) in ["Saatlik", "7 gün"].iter().enumerate() {
+                        if k as u8 != sub {
+                            c.fill_rrect(wrects[k].0, wrects[k].1, pw as f32, ph as f32, ph as f32 / 2.0, WHITE, 0.06 * ae);
+                        }
+                    }
+                    if let Some(s) = &wslide {
+                        motion::sel_under(&mut c, s, false, WHITE, 0.18, ae);
+                    }
                     for (k, lbl) in ["Saatlik", "7 gün"].iter().enumerate() {
                         let x = mr - (2 - k as i32) * (pw + si(4)) + si(4);
-                        let on = k as u8 == sub;
-                        c.fill_rrect(x as f32, (mt + si(4)) as f32, pw as f32, ph as f32, ph as f32 / 2.0, WHITE, if on { 0.18 } else { 0.06 } * ae);
-                        c.text(x, mt + si(4), pw, ph, lbl, &f.label, WHITE, ae * if on { 1.0 } else { 0.6 }, Align::Center);
+                        let cov = wslide.map_or(0.0, |s| s.cover(wrects[k].0, wrects[k].1, wrects[k].2, wrects[k].3));
+                        c.text(x, mt + si(4), pw, ph, lbl, &f.label, WHITE, ae * lerp(0.6, 1.0, cov), Align::Center);
                         hits.push((RECT { left: x, top: mt + si(4), right: x + pw, bottom: mt + si(4) + ph }, Hit::WxSub(k as u8)));
+                    }
+                    if let Some(s) = &wslide {
+                        motion::sel_over(&mut c, s, sf(1.0), ae);
                     }
                     // details on one line: dim label, bright value
                     let dy = mt + gh + si(2);
@@ -2737,23 +2827,30 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 let bx2 = mr - addw;
                 let bx1 = bx2 - si(6) - canw;
                 scroll_text(&mut c, ml, mt - si(4), bx1 - ml - si(10), bh, &text, &f.title, WHITE, ae, e.dpi);
-                c.surface(bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.09 * ae);
+                let sp = motion::swell(motion::key("draft-btn", 0), bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32);
+                let (sx, sy, sw, sh) = motion::swollen(bx1 as f32, (mt - si(4)) as f32, canw as f32, bh as f32, sp);
+                c.surface(sx, sy, sw, sh, sh / 2.0, WHITE, 0.09 * ae);
                 c.text(bx1, mt - si(4), canw, bh, "Vazgeç", &f.sub, WHITE, ae * 0.75, Align::Center);
                 hits.push((RECT { left: bx1, top: mt - si(4), right: bx1 + canw, bottom: mt - si(4) + bh }, Hit::TodoPick(10)));
-                c.fill_rrect(bx2 as f32, (mt - si(4)) as f32, addw as f32, bh as f32, bh as f32 / 2.0, green, 0.9 * ae);
+                let sp = motion::swell(motion::key("draft-btn", 1), bx2 as f32, (mt - si(4)) as f32, addw as f32, bh as f32);
+                let (sx, sy, sw, sh) = motion::swollen(bx2 as f32, (mt - si(4)) as f32, addw as f32, bh as f32, sp);
+                c.fill_rrect(sx, sy, sw, sh, sh / 2.0, green, 0.9 * ae);
                 c.text(bx2, mt - si(4), addw, bh, "Ekle", &f.title, 0x102010, ae, Align::Center);
                 hits.push((RECT { left: bx2, top: mt - si(4), right: mr, bottom: mt - si(4) + bh }, Hit::TodoPick(11)));
 
                 let (today, _) = extras::today();
                 let lw = si(44);
                 // one pill; returns its right edge
-                let pill = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, s: &str, sel: bool, k: u8| -> i32 {
+                // `on`: it is the chosen one (its highlight is the travelling selection); `cov`: how much of it that covers
+                let pill = |c: &mut Canvas, hits: &mut Vec<(RECT, Hit)>, x: i32, y: i32, s: &str, on: bool, cov: f32, k: u8| -> i32 {
                     let w = c.measure(s, &f.sub) + si(20);
                     if x + w > mr {
                         return x;
                     }
-                    c.fill_rrect(x as f32, y as f32, w as f32, bh as f32, bh as f32 / 2.0, if sel { green } else { WHITE }, if sel { 0.22 } else { 0.08 } * ae);
-                    c.text(x, y, w, bh, s, &f.sub, if sel { green } else { WHITE }, ae * if sel { 1.0 } else { 0.8 }, Align::Center);
+                    if !on {
+                        c.fill_rrect(x as f32, y as f32, w as f32, bh as f32, bh as f32 / 2.0, WHITE, 0.08 * ae);
+                    }
+                    c.text(x, y, w, bh, s, &f.sub, lerp_color(WHITE, green, cov), ae * lerp(0.8, 1.0, cov), Align::Center);
                     hits.push((RECT { left: x, top: y, right: x + w, bottom: y + bh }, Hit::TodoPick(k)));
                     x + w + si(6)
                 };
@@ -2769,13 +2866,45 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     x + aw * 2 + vw + si(6)
                 };
 
-                // date row
                 let y1 = mt + si(36);
+                let y2 = y1 + bh + si(10);
+                // where each pill lands, for the travelling selections (same advance as the drawing below)
+                let pw = |c: &Canvas, s: &str| c.measure(s, &f.sub) + si(20);
+                let mut drects = Vec::new();
+                let mut dx = ml + lw;
+                for s in ["Yok", "Bugün", "Yarın"] {
+                    let w = pw(&c, s);
+                    drects.push((dx as f32, y1 as f32, w as f32, bh as f32));
+                    dx += w + si(6);
+                }
+                let tpresets = [("09:00", 540), ("12:00", 720), ("18:00", 1080)];
+                let mut trects = Vec::new();
+                let mut tx0 = ml + lw;
+                let w = pw(&c, "Yok");
+                trects.push((tx0 as f32, y2 as f32, w as f32, bh as f32));
+                // two steppers (each aw*2+vw+6 wide) sit between "Yok" and the presets
+                tx0 += w + si(6) + (si(48) + si(28) + si(6)) * 2;
+                for (s, _) in tpresets {
+                    let w = pw(&c, s);
+                    trects.push((tx0 as f32, y2 as f32, w as f32, bh as f32));
+                    tx0 += w + si(6);
+                }
+                let dsel = if day.is_none() { Some(0) } else if day == Some(today) { Some(1) } else if day == Some(today + 1) { Some(2) } else { None };
+                let tsel = if time.is_none() { Some(0) } else { tpresets.iter().position(|(_, m)| time == Some(*m)).map(|p| p + 1) };
+                let dslide = motion::select("draft-day", &drects, dsel, None);
+                let tslide = motion::select("draft-time", &trects, tsel, None);
+                for s in [&dslide, &tslide].into_iter().flatten() {
+                    motion::sel_under(&mut c, s, false, green, 0.22, ae);
+                }
+                let dcov = |i: usize| dslide.map_or(0.0, |s| s.cover(drects[i].0, drects[i].1, drects[i].2, drects[i].3));
+                let tcov = |i: usize| tslide.map_or(0.0, |s| s.cover(trects[i].0, trects[i].1, trects[i].2, trects[i].3));
+
+                // date row
                 c.text(ml, y1, lw, bh, "Tarih", &f.label, WHITE, ae * 0.5, Align::Left);
                 let mut x = ml + lw;
-                x = pill(&mut c, &mut hits, x, y1, "Yok", day.is_none(), 0);
-                x = pill(&mut c, &mut hits, x, y1, "Bugün", day == Some(today), 1);
-                x = pill(&mut c, &mut hits, x, y1, "Yarın", day == Some(today + 1), 2);
+                x = pill(&mut c, &mut hits, x, y1, "Yok", dsel == Some(0), dcov(0), 0);
+                x = pill(&mut c, &mut hits, x, y1, "Bugün", dsel == Some(1), dcov(1), 1);
+                x = pill(&mut c, &mut hits, x, y1, "Yarın", dsel == Some(2), dcov(2), 2);
                 let dl = match day {
                     Some(d) => {
                         let (_, m, dd) = extras::civil_from_days(d);
@@ -2784,18 +2913,23 @@ fn render_island(h: HWND, e: &Env) -> bool {
                     None => "—".to_string(),
                 };
                 let _ = stepper(&mut c, &mut hits, x, y1, &dl, si(92), day.is_some(), 3, 4);
+                if let Some(s) = &dslide {
+                    motion::sel_over(&mut c, s, sf(1.0), ae);
+                }
 
                 // time row
-                let y2 = y1 + bh + si(10);
                 c.text(ml, y2, lw, bh, "Saat", &f.label, WHITE, ae * 0.5, Align::Left);
                 let mut x = ml + lw;
-                x = pill(&mut c, &mut hits, x, y2, "Yok", time.is_none(), 5);
+                x = pill(&mut c, &mut hits, x, y2, "Yok", tsel == Some(0), tcov(0), 5);
                 let (hh, mm) = time.map_or(("--".to_string(), "--".to_string()), |t| (format!("{:02}", t / 60), format!("{:02}", t % 60)));
                 x = stepper(&mut c, &mut hits, x, y2, &hh, si(28), time.is_some(), 6, 7);
                 c.text(x - si(6), y2, si(6), bh, ":", &f.title, WHITE, ae * 0.6, Align::Center);
                 x = stepper(&mut c, &mut hits, x, y2, &mm, si(28), time.is_some(), 8, 9);
-                for (k, (lbl, m)) in [("09:00", 540), ("12:00", 720), ("18:00", 1080)].iter().enumerate() {
-                    x = pill(&mut c, &mut hits, x, y2, lbl, time == Some(*m), 12 + k as u8);
+                for (k, (lbl, _)) in tpresets.iter().enumerate() {
+                    x = pill(&mut c, &mut hits, x, y2, lbl, tsel == Some(k + 1), tcov(k + 1), 12 + k as u8);
+                }
+                if let Some(s) = &tslide {
+                    motion::sel_over(&mut c, s, sf(1.0), ae);
                 }
             }
             Tab::Todo => {
@@ -2821,11 +2955,16 @@ fn render_island(h: HWND, e: &Env) -> bool {
                         let bs = si(16);
                         let bx = ml + si(2);
                         let byy = y + (h - bs) / 2;
-                        if t.done {
-                            c.fill_rrect(bx as f32, byy as f32, bs as f32, bs as f32, sf(4.0), 0x5BD68A, ae);
-                            c.text(bx, byy, bs, bs, "\u{E73E}", &f.small_icon, 0x101010, ae, Align::Center);
-                        } else {
-                            c.stroke_rrect(bx as f32, byy as f32, bs as f32, bs as f32, sf(4.0), sf(1.5), WHITE, 0.55 * ae);
+                        let chk = motion::follow(motion::key("todo-chk-classic", i as u64), if t.done { 1.0 } else { 0.0 }, motion::PRESS_SPRING);
+                        let ca = chk.clamp(0.0, 1.0);
+                        if ca > 0.01 {
+                            // the fill grows in from the center, a touch past full
+                            let (cs, cc) = (bs as f32 * (0.6 + 0.4 * chk), bs as f32 / 2.0);
+                            c.fill_rrect(bx as f32 + cc - cs / 2.0, byy as f32 + cc - cs / 2.0, cs, cs, sf(4.0) * cs / bs as f32, 0x5BD68A, ca * ae);
+                            c.text(bx, byy, bs, bs, "\u{E73E}", &f.small_icon, 0x101010, ca * ae, Align::Center);
+                        }
+                        if ca < 0.99 {
+                            c.stroke_rrect(bx as f32, byy as f32, bs as f32, bs as f32, sf(4.0), sf(1.5), WHITE, 0.55 * (1.0 - ca) * ae);
                         }
                         hits.push((RECT { left: ml, top: y, right: ml + si(28), bottom: y + h }, Hit::TodoToggle(i)));
                         // when
@@ -3786,13 +3925,30 @@ fn draw_fb_detail(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, (ml, m
     // sub-tabs: summary / line-ups
     let py = hy + hl;
     let mut px = ml;
-    for (i, name) in ["Özet", "Kadrolar"].iter().enumerate() {
+    let names = ["Özet", "Kadrolar"];
+    let mut srects = Vec::new();
+    for name in names {
         let w = c.measure(name, &f.label) + si(16);
-        let on = sub as usize == i;
-        c.fill_rrect(px as f32, py as f32, w as f32, si(17) as f32, sf(8.5), WHITE, if on { 0.18 } else { 0.06 } * ae);
-        c.text(px, py, w, si(17), name, &f.label, WHITE, ae * if on { 1.0 } else { 0.6 }, Align::Center);
-        hits.push((RECT { left: px, top: py, right: px + w, bottom: py + si(17) }, Hit::FbSub(i as u8)));
+        srects.push((px as f32, py as f32, w as f32, si(17) as f32));
         px += w + si(6);
+    }
+    let sslide = motion::select("fb-sub", &srects, Some(sub as usize), None);
+    for (i, r) in srects.iter().enumerate() {
+        if sub as usize != i {
+            c.fill_rrect(r.0, r.1, r.2, r.3, sf(8.5), WHITE, 0.06 * ae);
+        }
+    }
+    if let Some(s) = &sslide {
+        motion::sel_under(c, s, false, WHITE, 0.18, ae);
+    }
+    for (i, name) in names.iter().enumerate() {
+        let r = srects[i];
+        let cov = sslide.map_or(0.0, |s| s.cover(r.0, r.1, r.2, r.3));
+        c.text(r.0 as i32, py, r.2 as i32, si(17), name, &f.label, WHITE, ae * lerp(0.6, 1.0, cov), Align::Center);
+        hits.push((RECT { left: r.0 as i32, top: py, right: (r.0 + r.2) as i32, bottom: py + si(17) }, Hit::FbSub(i as u8)));
+    }
+    if let Some(s) = &sslide {
+        motion::sel_over(c, s, sf(1.0), ae);
     }
     let top = py + si(22);
     if sub == 1 {
@@ -4770,6 +4926,12 @@ fn on_click(h: HWND, lp: LPARAM) {
     let frac = found.map_or(0.0, |(r, _)| ((pt.x - r.left) as f32 / (r.right - r.left).max(1) as f32).clamp(0.0, 1.0));
     match hit {
         Some(Hit::Media(cmd)) => state::media_cmd(cmd),
+        Some(Hit::Permit(allow)) => {
+            if let Some((id, ..)) = crate::permit::first() {
+                crate::permit::answer(id, allow);
+            }
+            render();
+        }
         Some(Hit::Seek) => {
             let end = state::STATE.lock().unwrap().media.as_ref().map_or(0, |m| m.end);
             if end > 0 {
@@ -5256,6 +5418,15 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         // Cam: a fresh copy of the screen under the island
         // a new copy of the screen; while the island moves its next frame
         // picks it up anyway
+        state::WM_APP_PERMIT => {
+            if crate::permit::first().is_some() && !state::paused() {
+                // open and stay open while the prompt waits
+                UI.with(|u| u.borrow_mut().pin_until = Some(Instant::now() + Duration::from_secs(crate::permit::WAIT_SECS)));
+                open_island(Tab::Claude);
+            } else {
+                render();
+            }
+        }
         state::WM_APP_GLASS => {
             crate::glass::glass_handled();
             if !UI.with(|u| u.borrow().anim_last.is_some()) {
@@ -5394,7 +5565,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         u.slider_t = None;
                     }
                     u.tab_at.is_none() && !u.tab_lens_moving && !u.slider_moving
-                });
+                }) && !motion::live();
                 if all_done {
                     let _ = KillTimer(Some(h), T_TABS);
                 }
@@ -5416,9 +5587,24 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             } else if shelf_drag(h, wp, lp) {
             } else if !drag_move(h, lp) {
                 on_hover(h);
+                if h == state::island() {
+                    // buttons swell under the cursor: redraw when it moves onto another
+                    let pt = lp_point(lp);
+                    motion::set_mouse(Some(pt));
+                    let under = UI.with(|u| u.borrow().hits.iter().rev().find(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom).map(|f| f.0));
+                    if motion::hover_changed(under) {
+                        render_island_frame();
+                    }
+                }
             }
         }
-        WM_LBUTTONDOWN => drag_start(h, lp),
+        WM_LBUTTONDOWN => {
+            if h == state::island() {
+                motion::set_press(Some(lp_point(lp)));
+                render_island_frame();
+            }
+            drag_start(h, lp)
+        }
         WM_LBUTTONUP if pick_box_end(h, lp) => {}
         WM_LBUTTONUP if drag_end(h, lp) => {}
         // the island's leave comes from poll_cursor
@@ -5534,7 +5720,10 @@ pub fn run() {
         state::migrate();
         state::import_pending();
         state::pull_package_copies();
-        claude::refresh_hook_path();
+        // only the installed copy points Claude's hooks at itself
+        if std::env::current_exe().ok().zip(crate::install::install_dir()).is_some_and(|(exe, dir)| exe.starts_with(dir)) {
+            claude::refresh_hook_path();
+        }
         // the exe may have moved: keep the start-with-Windows entry pointing at it
         // (on a thread: schtasks takes a moment)
         // (only an installed copy: a build run from elsewhere must not take
@@ -5588,6 +5777,9 @@ pub fn run() {
         crate::football::spawn();
         crate::taskbar::init();
         crate::usage::spawn();
+        crate::permit::serve(|| {
+            let _ = PostMessageW(Some(state::overlay()), state::WM_APP_PERMIT, WPARAM(0), LPARAM(0));
+        });
         extras::spawn_weather();
         crate::update::spawn();
         extras::watch_clipboard(h);

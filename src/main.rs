@@ -29,10 +29,15 @@ mod update;
 mod tools;
 mod tray;
 mod usage;
+mod permit;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("hook") {
         claude::run_hook();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("permit") {
+        permit::run_permit();
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("statusline") {

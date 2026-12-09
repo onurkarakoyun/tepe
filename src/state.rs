@@ -27,6 +27,8 @@ pub const WM_APP_GLASS: u32 = WM_APP + 9;
 pub const WM_APP_DRAG: u32 = WM_APP + 10;
 /// the next frame of the open / close move, right after the screen's refresh
 pub const WM_APP_ANIM: u32 = WM_APP + 11;
+/// Claude asks for a permission (or a prompt went away): show / hide it
+pub const WM_APP_PERMIT: u32 = WM_APP + 12;
 
 /// The app's name, and its little character's.
 pub const APP: &str = "Tepe";
