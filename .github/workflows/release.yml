@@ -1,13 +1,23 @@
 name: Build and release
 
+# Pushes to main build and test, which also fills the cache. A tag build may
+# only read the default branch's cache (not another tag's), so without the
+# main builds every release compiled all dependencies from scratch.
+
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# a newer push to main makes the older run on main pointless; tags always finish
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build:
@@ -16,7 +26,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release
+        with:
+          # one cache for every ref, saved only from main
+          shared-key: tepe
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # tests run on main and pull requests; a release tag is a commit main already tested
+      - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: cargo test --release
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
