@@ -280,6 +280,7 @@ cargo build --release
 | `TEPE_GESTURE=0..10` | Nova'nın animasyonlarından birini tekrarlar |
 | `TEPE_HOOK_LOG=<dosya>` | Hook verisini ve izin hook'unun neden cevap vermediğini yazar |
 | `TEPE_NO_INSTALL=1` | Exe kendini kurmaz |
+| `TEPE_PERF=<dosya>` | 5 saniyede bir kaç kare çizildiğini, cam kopyalarını ve sürelerini dosyaya yazar (takılma için) |
 | `TEPE_FAKE_UPDATE=v9.9.9` | Gerçek sürüm olmadan Güncelle düğmesini gösterir |
 | `TEPE_OFFLINE_SECS=<n>` | İlk n saniye internet yokmuş gibi davranır (bağlantı gelince yenilemeyi denemek için) |
 

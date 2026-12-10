@@ -149,8 +149,40 @@ fn download(url: &str, to: &std::path::Path) -> bool {
     }
 }
 
+/// The first start after an update says so, so it's clear the update took.
+fn announce_updated() {
+    let (a, b, c) = parse(VERSION);
+    let now = a << 20 | b << 10 | c;
+    let before = state::reg_dword(state::KEY, windows::core::w!("LastVersion"));
+    if before == Some(now) {
+        return;
+    }
+    state::set_reg_dword(state::KEY, windows::core::w!("LastVersion"), now);
+    // versions before this one kept no LastVersion: saved settings mean Tepe ran
+    // here before, so it's an update; a first install has none, and going back
+    // a version isn't news
+    let updated = match before {
+        Some(b) => b < now,
+        None => state::reg_dword(state::KEY, windows::core::w!("Style")).is_some(),
+    };
+    if updated {
+        std::thread::spawn(|| {
+            // let the tray icon come up first
+            std::thread::sleep(Duration::from_secs(4));
+            crate::tray::notify_with(
+                state::overlay(),
+                &format!("Tepe v{VERSION} kuruldu"),
+                "Güncelleme tamam; ayarların yerinde",
+                crate::notifs::Icon::Update,
+                None,
+            );
+        });
+    }
+}
+
 /// Checks a minute after start, then twice a day.
 pub fn spawn() {
+    announce_updated();
     // TEPE_FAKE_UPDATE=v9.9.9 shows the Güncelle button without a real release (testing)
     if let Ok(tag) = std::env::var("TEPE_FAKE_UPDATE") {
         return set(Status::Available(tag));

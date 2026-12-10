@@ -198,6 +198,14 @@ impl Canvas {
         self.px().to_vec()
     }
 
+    /// Replaces everything drawn with `layer` (a `snapshot` of a canvas this size).
+    pub fn restore(&mut self, layer: &[u32]) {
+        let px = self.px();
+        if px.len() == layer.len() {
+            px.copy_from_slice(layer);
+        }
+    }
+
     /// Lays `layer` (a `snapshot` of a canvas `lw` wide and as tall as this
     /// one, or taller) over this canvas at `a`, shifted `dx` px to the right.
     pub fn blend(&mut self, layer: &[u32], lw: i32, dx: i32, a: f32) {

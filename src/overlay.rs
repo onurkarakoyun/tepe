@@ -1209,6 +1209,55 @@ fn card(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: f32, a: f32) {
 
 type Tile<'a> = (&'a str, String, String, f32, Option<&'a std::collections::VecDeque<f32>>, u32);
 
+thread_local! {
+    /// the last glass body drawn, and what it was drawn from
+    static GLASS_BODY: RefCell<Option<(GlassKey, Vec<u32>)>> = const { RefCell::new(None) };
+}
+
+#[derive(PartialEq)]
+struct GlassKey {
+    bd: usize,
+    size: (i32, i32),
+    at: (i32, i32),
+    geo: [u32; 6],
+    fast: bool,
+}
+
+/// The island's glass body. Working it out is most of a frame's cost, but it
+/// only changes when the screen copy, the island's size or its veil does:
+/// tab switches, scrolling titles and Nova's eyes reuse the last one.
+#[allow(clippy::too_many_arguments)]
+fn glass_body(c: &mut Canvas, clear: bool, px: f32, pr: f32, pw: f32, ph: f32, b: &std::sync::Arc<crate::glass::Backdrop>, gox: i32, goy: i32, bevel: f32, thick: f32, veil: f32) {
+    let key = GlassKey {
+        bd: std::sync::Arc::as_ptr(b) as usize,
+        size: (c.w, c.h),
+        at: (gox, goy),
+        geo: [px.to_bits(), pr.to_bits(), pw.to_bits(), ph.to_bits(), bevel.to_bits(), veil.to_bits() ^ thick.to_bits()],
+        fast: c.fast,
+    };
+    let done = GLASS_BODY.with(|g| {
+        let mut g = g.borrow_mut();
+        if g.as_ref().is_none_or(|(k, _)| *k != key) {
+            let Some(mut l) = Canvas::new(c.w, c.h) else { return false };
+            l.fast = c.fast;
+            l.liquid_glass(px, -pr, pw, ph + pr, pr, b, gox, goy, bevel, thick, veil, 1.0);
+            *g = Some((key, l.snapshot()));
+        }
+        let Some((_, l)) = g.as_ref() else { return false };
+        if clear {
+            // nothing under it yet (no halo): a straight copy
+            c.restore(l);
+        } else {
+            let w = c.w;
+            c.blend(l, w, 0, 1.0);
+        }
+        true
+    });
+    if !done {
+        c.liquid_glass(px, -pr, pw, ph + pr, pr, b, gox, goy, bevel, thick, veil, 1.0);
+    }
+}
+
 fn render_island(h: HWND, e: &Env) -> bool {
     // the chosen island size scales everything drawn in it
     let e = &Env { dpi: e.dpi * e.set.scale() / 100, ..*e };
@@ -1376,7 +1425,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
                 // the same veil all the way open, so its full-size copy is made once
                 let veil = crate::glass::body_veil(b.light);
                 let bevel = lerp(sf(9.0), sf(22.0), t).min(ph * 0.45);
-                c.liquid_glass(px, -pr, pw, ph + pr, pr, &b, gox, goy, bevel, sf(30.0), veil, 1.0);
+                crate::state::perf::time("camgövde", || glass_body(&mut c, rim.is_none(), px, pr, pw, ph, &b, gox, goy, bevel, sf(30.0), veil));
                 c.glass = Some(crate::canvas::Glass { bd: b, ox: gox, oy: goy, veil, unit: sf(1.0) });
             }
             None => c.fill_rrect_vgrad(px, -pr, pw, ph + pr, pr, 0x16161A, 0x08080A, 0.8),
@@ -3028,7 +3077,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         }
         // the new look's status line goes on top of everything (Müzik's art)
         if neo {
-            neo::header(&mut c, &f, &mut hits, e.dpi, ex, ew, ae_bar, tab, md_face, eh);
+            crate::state::perf::time("başlık", || neo::header(&mut c, &f, &mut hits, e.dpi, ex, ew, ae_bar, tab, md_face, eh));
         }
     }
     if let Some(mut base) = under.take() {
@@ -3046,7 +3095,7 @@ fn render_island(h: HWND, e: &Env) -> bool {
         return true;
     }
     c.opacity = ghost_opacity().0;
-    c.present(h, x0, y0);
+    crate::state::perf::time("sunum", || c.present(h, x0, y0));
     UI.with(|u| {
         let mut u = u.borrow_mut();
         u.hits = hits;
@@ -3581,7 +3630,7 @@ fn render_isl_only(e: &Env) {
             let mut u = u.borrow_mut();
             u.cur_hover = u.isl_hover;
         });
-        render_island(h, e)
+        crate::state::perf::time(crate::state::perf::ISLAND, || render_island(h, e))
     };
     if !vis {
         set_face_timer(false);
@@ -3603,7 +3652,7 @@ fn render() {
             let mut u = u.borrow_mut();
             u.cur_hover = u.strip_hover;
         });
-        render_strip(state::overlay(), &e)
+        crate::state::perf::time(crate::state::perf::STRIP, || render_strip(state::overlay(), &e))
     };
     UI.with(|u| u.borrow_mut().strip_vis = strip_vis);
     if !strip_vis {
@@ -5705,6 +5754,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     check_game();
+    // what is behind the glass just changed
+    crate::glass::kick();
     // clicking the taskbar lifts it above us; lift ourselves back
     raise();
 }

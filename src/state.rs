@@ -127,6 +127,56 @@ pub fn refresh_batteries() {
 
 // ---- registry ---------------------------------------------------------------
 
+/// `TEPE_PERF=<file>`: every 5 s, how many frames and glass copies were made
+/// and how long they took, written to that file (for "it stutters here").
+pub mod perf {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// (name, count, total, max)
+    static ACC: Mutex<(Option<Instant>, Vec<(&'static str, u32, Duration, Duration)>)> = Mutex::new((None, Vec::new()));
+    pub const ISLAND: &str = "ada";
+    pub const STRIP: &str = "şerit";
+    pub const GLASS: &str = "cam";
+
+    fn path() -> Option<&'static str> {
+        static P: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        P.get_or_init(|| std::env::var("TEPE_PERF").ok()).as_deref()
+    }
+
+    /// Times `f` under `name` (when TEPE_PERF is set).
+    pub fn time<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+        let Some(path) = path() else { return f() };
+        let t = Instant::now();
+        let r = f();
+        let d = t.elapsed();
+        let mut a = ACC.lock().unwrap();
+        let since = *a.0.get_or_insert_with(Instant::now);
+        match a.1.iter_mut().find(|e| e.0 == name) {
+            Some(e) => {
+                e.1 += 1;
+                e.2 += d;
+                e.3 = e.3.max(d);
+            }
+            None => a.1.push((name, 1, d, d)),
+        }
+        if since.elapsed() >= Duration::from_secs(5) {
+            let secs = since.elapsed().as_secs_f32();
+            let mut line = String::new();
+            for (name, n, tot, max) in &a.1 {
+                let avg = tot.as_secs_f32() * 1000.0 / *n as f32;
+                line += &format!("{name}: {:.1}/sn ort {avg:.1} ms en çok {:.1} ms   ", *n as f32 / secs, max.as_secs_f32() * 1000.0);
+            }
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{}", line.trim_end());
+            }
+            *a = (Some(Instant::now()), Vec::new());
+        }
+        r
+    }
+}
+
 pub const KEY: PCWSTR = w!("Software\\Tepe");
 const OLD_KEY: PCWSTR = w!("Software\\Seritbar");
 

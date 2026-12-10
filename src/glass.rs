@@ -1,5 +1,6 @@
-//! Cam: the island as frosted glass. Every second or so (and right away
-//! when it opens or changes size) the screen under the island is copied,
+//! Cam: the island as frosted glass. Every 1.5 s while small, four times a
+//! second while open, and right away when it opens, changes size or another
+//! window comes to the front, the screen under the island is copied,
 //! made small, blurred and a little more colorful; the island draws it as
 //! its body, bent at the edges like a lens, under a veil and a bright rim.
 //!
@@ -91,6 +92,11 @@ pub fn glass_handled() {
     GLASS_PENDING.store(false, Ordering::Relaxed);
 }
 
+/// Takes a fresh copy now (another window came to the front).
+pub fn kick() {
+    KICK.store(true, Ordering::Relaxed);
+}
+
 /// open islands follow what is behind them more closely
 static OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -157,14 +163,18 @@ fn run() {
             continue;
         }
         let kick = KICK.swap(false, Ordering::Relaxed);
-        let every = if OPEN.load(Ordering::Relaxed) { 33 } else { 66 };
+        // each copy makes Windows' compositor wait a frame and read the screen
+        // back from the graphics card: on a slower PC 15-30 a second made the
+        // whole desktop stutter. What is under the island rarely changes
+        // faster than this, and window switches kick a copy right away.
+        let every = if OPEN.load(Ordering::Relaxed) { 250 } else { 1500 };
         if !kick && last.elapsed() < Duration::from_millis(every) {
             continue;
         }
         last = Instant::now();
         let h = HWND(HWND_ISL.load(Ordering::Relaxed) as *mut _);
         let area = *AREA.lock().unwrap();
-        if let Some(b) = capture(h, area) {
+        if let Some(b) = crate::state::perf::time(crate::state::perf::GLASS, || capture(h, area)) {
             // skip veiled work and reposting when what is behind barely changed
             {
                 let mut prev = PREV.lock().unwrap();

@@ -765,6 +765,8 @@ const EXACT: &[(&str, &str)] = &[
     ("Denetle", "Check"),
     ("Güncelle", "Update"),
     ("Güncelle:", "Update to"),
+    ("Tepe v{} kuruldu", "Tepe v{} installed"),
+    ("Güncelleme tamam; ayarların yerinde", "Update done; your settings are kept"),
     ("İndiriliyor…", "Downloading…"),
     ("Adanın üstündeki Güncelle'ye bas", "Press Update at the top of the island"),
     ("Bekle…", "Wait…"),
