@@ -200,7 +200,7 @@ Hepsi isteğe bağlı; Tepe bunlar olmadan da çalışır.
 
 ### Güncelleme ve kaldırma
 
-- **Güncelleme:** Tepe açılıştan bir dakika sonra ve günde iki kez yeni sürüme bakar, bulunca bildirim gönderir. Ayarlar › Genel › *Güncelle* yeni exe'yi indirir ve Tepe'yi yeniden açar. Ayarlar, takvimler, notlar ve yapılacaklar korunur.
+- **Güncelleme:** Tepe açılıştan bir dakika sonra ve günde iki kez yeni sürüme bakar. Yeni sürüm çıkınca bildirim gönderir, adanın üst çubuğunda yeşil bir **Güncelle** düğmesi belirir (bildirim alanındaki Tepe simgesinin menüsünde de). Basınca yeni exe indirilir ve Tepe yeniden açılır. Ayarlar, takvimler, notlar ve yapılacaklar korunur.
 - **Kaldırma:** Ayarlar › Genel'de *Windows ile başlat*'ı kapat, Claude Code bağlantısını kaldır, *Çıkış*'a bas. Ardından `%LOCALAPPDATA%\Programs\Tepe` klasörünü ve kısayolları sil. Ayarları da silmek için: `HKCU\Software\Tepe` ve `%APPDATA%\Tepe`.
 
 ## Sorun giderme
@@ -280,6 +280,7 @@ cargo build --release
 | `TEPE_GESTURE=0..10` | Nova'nın animasyonlarından birini tekrarlar |
 | `TEPE_HOOK_LOG=<dosya>` | Hook verisini ve izin hook'unun neden cevap vermediğini yazar |
 | `TEPE_NO_INSTALL=1` | Exe kendini kurmaz |
+| `TEPE_FAKE_UPDATE=v9.9.9` | Gerçek sürüm olmadan Güncelle düğmesini gösterir |
 | `TEPE_OFFLINE_SECS=<n>` | İlk n saniye internet yokmuş gibi davranır (bağlantı gelince yenilemeyi denemek için) |
 
 </details>

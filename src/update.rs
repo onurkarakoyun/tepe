@@ -97,7 +97,7 @@ pub fn check(quiet: bool) {
             let tag = r.tag.clone();
             set(Status::Available(tag.clone()));
             if quiet {
-                crate::tray::notify_with(state::overlay(), &format!("Tepe {tag} çıktı"), "Ayarlar › Genel › Güncelle", crate::notifs::Icon::Update, Some("update:".into()));
+                crate::tray::notify_with(state::overlay(), &format!("Tepe {tag} çıktı"), "Adanın üstündeki Güncelle'ye bas", crate::notifs::Icon::Update, Some("update:".into()));
             }
         }
         Ok(_) => set(Status::UpToDate),
@@ -151,6 +151,10 @@ fn download(url: &str, to: &std::path::Path) -> bool {
 
 /// Checks a minute after start, then twice a day.
 pub fn spawn() {
+    // TEPE_FAKE_UPDATE=v9.9.9 shows the Güncelle button without a real release (testing)
+    if let Ok(tag) = std::env::var("TEPE_FAKE_UPDATE") {
+        return set(Status::Available(tag));
+    }
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(60));
         loop {

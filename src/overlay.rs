@@ -201,6 +201,8 @@ enum Hit {
     Media(Cmd),
     Tab(Tab),
     Settings,
+    /// the green Güncelle button: a new Tepe is out
+    Update,
     Face,
     TimerStart(u64),
     TimerToggle,
@@ -5069,6 +5071,10 @@ fn on_click(h: HWND, lp: LPARAM) {
             }
             render();
         }
+        Some(Hit::Update) => {
+            crate::update::install();
+            render_island_frame();
+        }
         Some(Hit::Settings) => {
             let tab = UI.with(|u| u.borrow().tab);
             if tab == Tab::Football {
@@ -5328,12 +5334,17 @@ const ID_NEXT: usize = 12;
 const ID_MODE: usize = 20; // + 0, 1, 2
 const ID_REFRESH: usize = 30;
 const ID_EXIT: usize = 40;
+const ID_UPDATE: usize = 50;
 
 fn show_menu(h: HWND) {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let set = state::settings();
         let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+        if let crate::update::Status::Available(tag) = crate::update::status() {
+            let label = format!("{} {tag}", crate::i18n::t("Güncelle:"));
+            let _ = AppendMenuW(m, MF_STRING, ID_UPDATE, &windows::core::HSTRING::from(label));
+        }
         let _ = AppendMenuW(m, MF_STRING, ID_SETTINGS, &windows::core::HSTRING::from(&*crate::i18n::t("Ayarlar…")));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(m, MF_STRING, ID_TOGGLE, &windows::core::HSTRING::from(&*crate::i18n::t("Oynat / Duraklat")));
@@ -5355,6 +5366,7 @@ fn show_menu(h: HWND) {
 
         match cmd {
             ID_SETTINGS => settings_win::open(),
+            ID_UPDATE => crate::update::install(),
             ID_TOGGLE => state::media_cmd(Cmd::Toggle),
             ID_PREV => state::media_cmd(Cmd::Prev),
             ID_NEXT => state::media_cmd(Cmd::Next),

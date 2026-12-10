@@ -121,11 +121,44 @@ pub(super) fn header(c: &mut Canvas, f: &Fonts, hits: &mut Vec<(RECT, Hit)>, dpi
     slider(c, x1, hy, vw, hh, v, WHITE, ae * 0.75, sf(0.7));
     hit(hits, x1 - si(4), hy - si(3), vw + si(8), hh + si(6), Hit::Vol(false));
 
+    // a new Tepe is out: a green Güncelle button, left of the volume
+    let mut left = vx;
+    {
+        use crate::update::Status;
+        let (label, ready) = match crate::update::status() {
+            Status::Available(_) => ("Güncelle", true),
+            Status::Downloading(_) => ("İndiriliyor…", false),
+            _ => ("", false),
+        };
+        if !label.is_empty() {
+            let label = crate::i18n::t(label);
+            let ph = si(20);
+            let pw = c.measure(&label, &f.label) + si(32);
+            let px = vx - si(14) - pw;
+            let py = hy - si(1);
+            let p = if ready { super::motion::swell(super::motion::key("update-btn", 0), px as f32, py as f32, pw as f32, ph as f32) } else { 0.0 };
+            let (bx, by, bw, bh) = super::motion::swollen(px as f32, py as f32, pw as f32, ph as f32, p);
+            if ready {
+                c.solid(bx, by, bw, bh, bh / 2.0, 0x5BD68A, ae);
+            } else {
+                c.surface(bx, by, bw, bh, bh / 2.0, WHITE, 0.14 * ae);
+            }
+            let fg = if ready { 0x0B2A17 } else { WHITE };
+            let (ix, iy, iw, ih) = (bx.round() as i32, by.round() as i32, bw.round() as i32, bh.round() as i32);
+            c.text(ix + si(9), iy, si(14), ih, "\u{E896}", &f.small_icon, fg, ae, Align::Left);
+            c.text(ix + si(24), iy, iw - si(28), ih, &label, &f.label, fg, ae, Align::Left);
+            if ready {
+                hit(hits, px, py - si(3), pw, ph + si(6), Hit::Update);
+            }
+            left = px;
+        }
+    }
+
     // the calendar picks its view up here (month view only; the day view has them itself)
     if tab == Tab::Calendar && extras::has_calendar() && UI.with(|u| u.borrow().cal_month) {
         let month = UI.with(|u| u.borrow().cal_month);
         let sh = si(20);
-        let mut x = vx - si(14);
+        let mut x = left - si(14);
         // + : a new event in Google Calendar
         x -= sh;
         c.fill_rrect(x as f32, (hy - si(1)) as f32, sh as f32, sh as f32, sh as f32 / 2.0, WHITE, ae);
