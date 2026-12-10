@@ -48,6 +48,12 @@ fn parse(v: &str) -> (u32, u32, u32) {
     (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
+/// "v0.11.18" as one number (for the registry)
+fn encode(tag: &str) -> u32 {
+    let (a, b, c) = parse(tag);
+    a << 20 | b << 10 | c
+}
+
 fn newer(tag: &str) -> bool {
     parse(tag) > parse(VERSION)
 }
@@ -91,17 +97,27 @@ pub fn check(quiet: bool) {
     if matches!(status(), Status::Checking | Status::Downloading(_)) {
         return;
     }
+    // a quiet check that fails keeps a Güncelle button already shown
+    let before = status();
     set(Status::Checking);
     std::thread::spawn(move || match latest() {
         Ok(r) if newer(&r.tag) => {
             let tag = r.tag.clone();
             set(Status::Available(tag.clone()));
-            if quiet {
+            // said once per version, not at every start
+            let code = encode(&tag);
+            let told = state::reg_dword(state::KEY, windows::core::w!("UpdateSeen")) == Some(code);
+            state::set_reg_dword(state::KEY, windows::core::w!("UpdateSeen"), code);
+            if quiet && !told {
                 crate::tray::notify_with(state::overlay(), &format!("Tepe {tag} çıktı"), "Adanın üstündeki Güncelle'ye bas", crate::notifs::Icon::Update, Some("update:".into()));
             }
         }
         Ok(_) => set(Status::UpToDate),
-        Err(e) => set(if quiet { Status::Idle } else { Status::Error(e) }),
+        Err(e) => set(match before {
+            Status::Available(t) if quiet => Status::Available(t),
+            _ if quiet => Status::Idle,
+            _ => Status::Error(e),
+        }),
     });
 }
 
@@ -151,8 +167,7 @@ fn download(url: &str, to: &std::path::Path) -> bool {
 
 /// The first start after an update says so, so it's clear the update took.
 fn announce_updated() {
-    let (a, b, c) = parse(VERSION);
-    let now = a << 20 | b << 10 | c;
+    let now = encode(VERSION);
     let before = state::reg_dword(state::KEY, windows::core::w!("LastVersion"));
     if before == Some(now) {
         return;
@@ -180,15 +195,23 @@ fn announce_updated() {
     }
 }
 
-/// Checks a minute after start, then twice a day.
+/// Checks a few seconds after start, then twice a day.
 pub fn spawn() {
     announce_updated();
     // TEPE_FAKE_UPDATE=v9.9.9 shows the Güncelle button without a real release (testing)
     if let Ok(tag) = std::env::var("TEPE_FAKE_UPDATE") {
         return set(Status::Available(tag));
     }
+    // a newer version found before: its button is there at once, before
+    // the check below confirms it
+    if let Some(seen) = state::reg_dword(state::KEY, windows::core::w!("UpdateSeen")) {
+        if seen > encode(VERSION) {
+            set(Status::Available(format!("v{}.{}.{}", seen >> 20, (seen >> 10) & 1023, seen & 1023)));
+        }
+    }
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(60));
+        // a few seconds: the window and the tray icon come up first
+        std::thread::sleep(Duration::from_secs(5));
         loop {
             if !state::paused() {
                 check(true);
