@@ -21,6 +21,14 @@ fn key(m: &Media) -> String {
     format!("{}\u{1}{}", m.title, m.artist)
 }
 
+/// Looks the playing song up again (the connection came back).
+pub fn retry() {
+    let mut l = LYR.lock().unwrap();
+    if l.lines.is_empty() {
+        l.key.clear();
+    }
+}
+
 /// Starts a lookup when the song changed.
 pub fn track(m: &Media) {
     let k = key(m);

@@ -334,6 +334,8 @@ fn announce(old: &HashMap<String, Match>, m: &Match, all_goals: bool) {
 pub fn spawn() {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     *WAKE.lock().unwrap() = Some(tx);
+    crate::http::when_online(refresh);
+    crate::http::when_online(retry_logos);
     std::thread::spawn(move || {
         let mut seen: HashMap<String, Match> = HashMap::new();
         loop {
@@ -392,6 +394,14 @@ pub fn spawn() {
 
 type Logos = std::collections::HashMap<String, Option<std::sync::Arc<state::Cover>>>;
 static LOGOS: Mutex<Option<Logos>> = Mutex::new(None);
+
+/// Crests that failed (no internet yet) are asked for again.
+fn retry_logos() {
+    if let Some(m) = LOGOS.lock().unwrap().as_mut() {
+        m.retain(|_, v| v.is_some());
+    }
+    state::post(state::WM_APP_UPDATE);
+}
 
 /// A team's crest, once loaded; the first ask starts the download.
 pub fn logo(id: &str) -> Option<std::sync::Arc<state::Cover>> {

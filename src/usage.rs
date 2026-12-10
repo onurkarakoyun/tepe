@@ -336,7 +336,8 @@ impl Poll {
                 self.next = now + 180;
             }
             Err(401 | 403) => self.denied = mtime,
-            Err(_) => self.next = now + 600,
+            // no internet yet: try again on the next minute's pass
+            Err(_) => self.next = now + if crate::http::offline() { 0 } else { 600 },
         }
     }
 }

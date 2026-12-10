@@ -5780,6 +5780,7 @@ pub fn run() {
         crate::football::spawn();
         crate::taskbar::init();
         crate::usage::spawn();
+        crate::http::when_online(lyrics::retry);
         crate::permit::serve(|| {
             let _ = PostMessageW(Some(state::overlay()), state::WM_APP_PERMIT, WPARAM(0), LPARAM(0));
         });

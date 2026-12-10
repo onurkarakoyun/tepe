@@ -280,6 +280,7 @@ cargo build --release
 | `TEPE_GESTURE=0..10` | Nova'nın animasyonlarından birini tekrarlar |
 | `TEPE_HOOK_LOG=<dosya>` | Hook verisini ve izin hook'unun neden cevap vermediğini yazar |
 | `TEPE_NO_INSTALL=1` | Exe kendini kurmaz |
+| `TEPE_OFFLINE_SECS=<n>` | İlk n saniye internet yokmuş gibi davranır (bağlantı gelince yenilemeyi denemek için) |
 
 </details>
 

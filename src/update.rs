@@ -157,6 +157,13 @@ pub fn spawn() {
             if !state::paused() {
                 check(true);
             }
+            if crate::http::offline() {
+                // the check never got out: look again once the internet is back
+                while crate::http::offline() {
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+                continue;
+            }
             std::thread::sleep(Duration::from_secs(12 * 3600));
         }
     });

@@ -538,6 +538,7 @@ pub fn refresh_calendar() {
 pub fn spawn_calendar() {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     *WAKE.lock().unwrap() = Some(tx);
+    crate::http::when_online(refresh_calendar);
     std::thread::spawn(move || loop {
         if !state::paused() {
             let urls = calendar_urls();
@@ -565,7 +566,12 @@ pub fn spawn_calendar() {
                 // one broken link shouldn't hide the others
                 let first_err = info.iter().find_map(|r| r.as_ref().err().cloned());
                 let ok = info.iter().any(|r| r.is_ok()) || local.is_some();
-                *EVENTS.lock().unwrap() = Some(all);
+                // offline: keep what was fetched before rather than an empty agenda
+                let mut events = EVENTS.lock().unwrap();
+                if ok || events.is_none() {
+                    *events = Some(all);
+                }
+                drop(events);
                 *CAL_ERROR.lock().unwrap() = if ok { None } else { first_err };
                 *CAL_INFO.lock().unwrap() = info;
                 state::post(state::WM_APP_UPDATE);
@@ -945,8 +951,20 @@ fn parse_weather(v: &serde_json::Value) -> Option<Weather> {
     })
 }
 
+static WEATHER_WAKE: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+
+/// Fetches the weather again now (the connection came back).
+pub fn refresh_weather() {
+    if let Some(tx) = &*WEATHER_WAKE.lock().unwrap() {
+        let _ = tx.send(());
+    }
+}
+
 pub fn spawn_weather() {
-    std::thread::spawn(|| loop {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    *WEATHER_WAKE.lock().unwrap() = Some(tx);
+    crate::http::when_online(refresh_weather);
+    std::thread::spawn(move || loop {
         if !state::paused() {
             let path = format!(
                 "/v1/forecast?latitude={LAT}&longitude={LON}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,uv_index&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&timezone=auto&forecast_days=7"
@@ -958,6 +976,8 @@ pub fn spawn_weather() {
                 }
             }
         }
-        std::thread::sleep(Duration::from_secs(20 * 60));
+        if rx.recv_timeout(Duration::from_secs(20 * 60)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) {
+            return;
+        }
     });
 }
