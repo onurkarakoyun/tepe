@@ -328,18 +328,68 @@ impl Poll {
         }
         self.denied = None;
         if oauth_token().is_none() {
-            return;
+            // Claude Code renews its login only while it runs; with the desktop
+            // app in use the terminal's login runs out within hours
+            renew_login();
+            if oauth_token().is_none() {
+                return;
+            }
         }
         match fetch_oauth_limits() {
             Ok((f, w)) => {
                 *OAUTH.lock().unwrap() = Some((f, w, now));
                 self.next = now + 180;
             }
-            Err(401 | 403) => self.denied = mtime,
+            Err(401 | 403) => {
+                self.denied = mtime;
+                renew_login();
+            }
             // no internet yet: try again on the next minute's pass
             Err(_) => self.next = now + if crate::http::offline() { 0 } else { 600 },
         }
     }
+}
+
+/// Lets Claude Code renew its own login: `claude -p /usage` is a local
+/// command (no message to the model) and refreshes `.credentials.json` on the
+/// way. Tepe never touches the tokens itself. At most every 20 minutes.
+fn renew_login() {
+    use std::os::windows::process::CommandExt;
+    static LAST: Mutex<i64> = Mutex::new(i64::MIN / 2);
+    {
+        let mut last = LAST.lock().unwrap();
+        if now_unix() - *last < 20 * 60 {
+            return;
+        }
+        *last = now_unix();
+    }
+    let Some(home) = std::env::var_os("USERPROFILE") else { return };
+    let exe = PathBuf::from(home).join(".local").join("bin").join("claude.exe");
+    let mut cmd = if exe.exists() {
+        std::process::Command::new(exe)
+    } else {
+        // npm installs a claude.cmd on PATH
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/d", "/c", "claude"]);
+        c
+    };
+    let child = cmd
+        .args(["-p", "/usage", "--strict-mcp-config"])
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn();
+    let Ok(mut child) = child else { return };
+    for _ in 0..120 {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Puts Claude's own limits (OAuth endpoint first, then what Claude Code

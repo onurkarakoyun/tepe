@@ -36,6 +36,14 @@ fn main() {
         claude::run_hook();
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("pil") {
+        // a window program has no console: borrow the terminal it was started from
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+        battery::print_all();
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("permit") {
         permit::run_permit();
         return;

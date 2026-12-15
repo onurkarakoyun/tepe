@@ -89,7 +89,7 @@ Adanın içindeki iki göz Tepe'nin maskotu **Nova**'dır. Müzik çalarken sall
 | ⚽ | **Futbol** | Lige göre canlı skorlar, maç sayfası (özet, istatistik, sahada ilk 11) ve takım sayfası. Favori takım gol atınca ada kapalıyken bile gol efekti çıkar. |
 | ⛅ | **Hava** | Hissedilen sıcaklık, nem, rüzgâr, UV, gün doğumu ve batımı. Saatlik ve 7 günlük tahmin. |
 | 💻 | **Sistem** | CPU, GPU, VRAM, RAM, disk ve ağ. |
-| 🎧 | **Cihazlar** | Kablosuz kulaklık, klavye ve fare pilleri (Razer, SteelSeries, HyperX, Bluetooth). |
+| 🎧 | **Cihazlar** | Kablosuz kulaklık, klavye, fare ve kumanda pilleri: Razer, Logitech, SteelSeries, HyperX, Corsair, Xbox, PlayStation ve tüm Bluetooth cihazlar. |
 | 🔔 | **Bildirim** | Tepe'nin söylediği her şey sırayla: goller, kartlar, Claude, sayaç, yapılacaklar. |
 | 📝 | **Notlar** | Hızlı not defteri. |
 
@@ -212,6 +212,12 @@ Tam ekran bir oyun ya da video açıksa Tepe gizlenir (Ayarlar › Genel › *Oy
 </details>
 
 <details>
+<summary><b>Cihazımın pili görünmüyor</b></summary>
+
+Bir terminalde `& "$env:LOCALAPPDATA\Programs\Tepe\tepe.exe" pil | Out-Host` çalıştır; Tepe'nin bulduğu cihazları ve pil seviyelerini yazar. Cihazın listede yoksa, modeliyle birlikte bir issue açman yeter.
+</details>
+
+<details>
 <summary><b>Claude limitleri "TAHMİNİ" yazıyor</b></summary>
 
 Claude Code'a terminalden giriş yapılmamış. Bir terminalde `claude` yazıp `/login` ile giriş yap; birkaç dakika içinde gerçek değerler gelir.
@@ -262,7 +268,7 @@ cargo build --release
 | `todo.rs` · `shelf.rs` · `modes.rs` · `notifs.rs` | Yapılacaklar, Raf, Modlar, bildirim geçmişi |
 | `football.rs` | Skorlar, maç ve takım sayfaları, gol efekti |
 | `claude.rs` · `permit.rs` · `usage.rs` | Claude Code hook'ları, adadan izin, limitler |
-| `taskbar.rs` · `battery.rs` · `hid.rs` | Görev çubuğu şeridi, kablosuz cihaz pilleri |
+| `taskbar.rs` · `battery.rs` · `bat/` · `hid.rs` | Görev çubuğu şeridi, kablosuz cihaz pilleri (marka başına bir dosya) |
 | `sysmon.rs` · `tools.rs` · `games.rs` | Sistem ölçümleri, kısayol araçları, oyun kütüphanesi |
 | `http.rs` · `i18n.rs` · `input.rs` | WinHTTP istemcisi, arayüz dili, yazı kutusu |
 | `install.rs` · `update.rs` · `crash.rs` | Kurulum, güncelleme, çökme kaydı |
@@ -289,10 +295,17 @@ cargo build --release
 <details>
 <summary><b>Pil protokolleri</b></summary>
 
-- **Razer:** OpenRazer'ın 90 baytlık feature report'u (sınıf `0x07`, komut `0x80`/`0x84`).
-- **SteelSeries Apex Pro Mini:** `0xFFC1` koleksiyonunun input report'u (`00 12 VV`), BatteryHub projesinden.
-- **HyperX Cloud III Wireless:** `0xFF13` koleksiyonuna `66 89` output report'u, yanıtın 4. baytı.
-- **Bluetooth:** Windows'un aygıt özelliği `{104EA319-6EE2-4701-BD47-8DDBF425BBE5},2`.
+Tepe cihazlara yalnızca belgelenmiş "pil kaç?" sorularını gönderir; ayar, ışık ya da yazılım değiştiren hiçbir komut yollamaz.
+
+| Marka | Cihazlar | Kaynak |
+|:--|:--|:--|
+| **Razer** | ~50 kablosuz fare ve klavye (DeathAdder, Viper, Basilisk, Naga, Cobra, BlackWidow, DeathStalker…) | OpenRazer |
+| **Logitech** | Unifying, Lightspeed, Bolt alıcılı fare ve klavyeler (HID++ 1.0/2.0); G533/G535/G733/G935/PRO X kulaklıklar | Solaar, HeadsetControl |
+| **SteelSeries** | Apex Pro Mini; Arctis / Arctis Nova kulaklıklar; Aerox, Prime, Rival kablosuz fareler | HeadsetControl, rivalcfg |
+| **HyperX** | Cloud III, Cloud II, Cloud Alpha / Alpha 2, Cloud Flight, Cloud III S Wireless | HeadsetControl |
+| **Corsair** | Void ailesi, Virtuoso XT / SE / Max, HS80 Max | HeadsetControl |
+| **Kumandalar** | Xbox (XInput), DualShock 4, DualSense / Edge | Linux hid-sony, hid-playstation |
+| **Bluetooth** | Pil bildiren her cihaz (kulaklık, fare, klavye, kumanda) | Windows aygıt özelliği `{104EA319-…},2` |
 
 </details>
 
